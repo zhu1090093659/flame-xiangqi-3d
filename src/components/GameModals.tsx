@@ -1,5 +1,11 @@
+import type { CSSProperties } from 'react';
 import { formatPlayDuration } from '../game/scoreRules';
 import type { ArmyForce, GameOutcome, GamePhase, Side } from '../game/types';
+import {
+  formatMonsterOpacityLabel,
+  MAX_MONSTER_OPACITY,
+  MIN_MONSTER_OPACITY,
+} from '../scene/boardInteraction';
 
 export interface MatchSummary {
   score: number;
@@ -14,8 +20,10 @@ interface GameModalsProps {
   turnCount: number;
   capturedTotal: number;
   armyForce: ArmyForce;
+  monsterOpacity: number;
   matchSummary: MatchSummary | null;
   myRank: number | null;
+  onMonsterOpacityChange: (opacity: number) => void;
   onResume: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
@@ -29,14 +37,21 @@ export function GameModals({
   turnCount,
   capturedTotal,
   armyForce,
+  monsterOpacity,
   matchSummary,
   myRank,
+  onMonsterOpacityChange,
   onResume,
   onRestart,
   onReturnTitle,
   onOpenCommunity,
 }: GameModalsProps) {
   if (phase === 'paused') {
+    const minPct = Math.round(MIN_MONSTER_OPACITY * 100);
+    const maxPct = Math.round(MAX_MONSTER_OPACITY * 100);
+    const currentPct = Math.round(monsterOpacity * 100);
+    const sliderProgress = ((currentPct - minPct) / (maxPct - minPct)) * 100;
+
     return (
       <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <div className="status-modal">
@@ -57,6 +72,27 @@ export function GameModals({
               <span className="modal-stat-kicker">破坏怪兽</span>
               <span className="modal-stat-val">{capturedTotal}</span>
             </div>
+          </div>
+
+          <div className="modal-opacity-control">
+            <div className="modal-opacity-head">
+              <label htmlFor="monster-opacity-slider" className="modal-opacity-label">
+                怪兽透明度
+              </label>
+              <span className="modal-opacity-val">{formatMonsterOpacityLabel(monsterOpacity)}</span>
+            </div>
+            <input
+              id="monster-opacity-slider"
+              type="range"
+              className="opacity-range-slider"
+              min={minPct}
+              max={maxPct}
+              step={2}
+              value={currentPct}
+              aria-valuetext={`${currentPct}%`}
+              style={{ '--slider-progress': `${sliderProgress}%` } as CSSProperties}
+              onChange={(e) => onMonsterOpacityChange(Number(e.target.value) / 100)}
+            />
           </div>
 
           <div className="modal-actions">

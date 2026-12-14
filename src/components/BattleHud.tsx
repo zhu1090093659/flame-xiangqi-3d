@@ -1,5 +1,6 @@
 import { getPieceImageUrl } from '../game/pieceArt';
 import type { ArmyForce, BattleLogEntry, CameraPreset, Side } from '../game/types';
+import { formatMonsterOpacityLabel } from '../scene/boardInteraction';
 
 interface BattleHudProps {
   turn: Side;
@@ -11,6 +12,7 @@ interface BattleHudProps {
   armyForce: ArmyForce;
   latestBattle: BattleLogEntry | null;
   cameraPreset: CameraPreset;
+  monsterOpacity: number;
   uiCollapsed: boolean;
   muted: boolean;
   bgmEnabled: boolean;
@@ -19,6 +21,7 @@ interface BattleHudProps {
   redCapturedChars: string[];
   blackCapturedChars: string[];
   onCameraPreset: (preset: CameraPreset) => void;
+  onCycleMonsterOpacity: () => void;
   onAiMoveNow: () => void;
   onUndo: () => void;
   onNewGame: () => void;
@@ -41,6 +44,7 @@ export function BattleHud({
   armyForce,
   latestBattle,
   cameraPreset,
+  monsterOpacity,
   uiCollapsed,
   muted,
   bgmEnabled,
@@ -49,6 +53,7 @@ export function BattleHud({
   redCapturedChars,
   blackCapturedChars,
   onCameraPreset,
+  onCycleMonsterOpacity,
   onAiMoveNow,
   onUndo,
   onNewGame,
@@ -288,6 +293,19 @@ export function BattleHud({
                 onClick={() => onCameraPreset('arena')}
               >
                 战台全景
+              </button>
+              <button
+                type="button"
+                className={`dock-btn ${monsterOpacity < 0.98 ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onCycleMonsterOpacity();
+                }}
+                aria-label={`切换怪兽透明度，当前${formatMonsterOpacityLabel(monsterOpacity)}`}
+                title="切换怪兽透明度 [T]"
+                data-testid="monster-opacity-btn"
+              >
+                {formatMonsterOpacityLabel(monsterOpacity)}
               </button>
             </div>
 

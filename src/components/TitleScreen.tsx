@@ -165,7 +165,7 @@ export function TitleScreen({
       </div>
 
       <div className="title-controls-hint">
-        点击棋子行棋 · 左键拖拽旋转视角 · 滚轮缩放 · WASD 平移 · B 切换 BGM · M 静音 · Enter 开战
+        点击或拖拽棋子行棋 · 空白处拖拽旋转视角 · 滚轮缩放 · T 调怪兽透视 · B 切换 BGM · M 静音
       </div>
     </div>
   );

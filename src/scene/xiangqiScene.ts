@@ -4,6 +4,16 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { BattleIntensity, BoardGrid, BoardPos, CameraPreset, Move, Piece, PieceType, Side } from '../game/types';
 import { BOARD_COLS, BOARD_ROWS } from '../game/xiangqiRules';
 import {
+  BOARD_Y,
+  boardToWorldXZ,
+  CELL_STEP,
+  clampDragWorldXZ,
+  clampMonsterOpacity,
+  computeEffectiveMonsterOpacity,
+  DEFAULT_MONSTER_OPACITY,
+  findSnapDragMove,
+} from './boardInteraction';
+import {
   createContactShadowTexture,
   createMonsterProjectionTextures,
   createPieceDiscTexture,
@@ -13,10 +23,10 @@ import {
   type MonsterProjectionTextures,
 } from './xiangqiTextures';
 
-const CELL_STEP = 0.62;
-const BOARD_Y = 0.42;
 const PIECE_BASE_RADIUS = 0.255;
 const PIECE_BASE_HEIGHT = 0.11;
+const DRAG_START_THRESHOLD_PX = 6;
+const DRAG_ARC_SEGMENTS = 24;
 
 const MONSTER_SCALE_BY_TYPE: Record<PieceType, number> = {
   general: 0.94,
@@ -44,8 +54,13 @@ interface PieceVisual {
   standeePivot: THREE.Group;
   runeRing: THREE.Mesh;
   orbitAccent: THREE.Object3D | null;
+  accentEnergyMat: THREE.MeshBasicMaterial | null;
   auraMat: THREE.MeshBasicMaterial;
+  beamMat: THREE.MeshBasicMaterial;
+  reliefMesh: THREE.Mesh;
   frontMat: THREE.MeshStandardMaterial;
+  shadowMesh: THREE.Mesh;
+  shadowMat: THREE.MeshBasicMaterial;
   hitMesh: THREE.Mesh;
   baseMat: THREE.MeshStandardMaterial;
   rimMat: THREE.MeshStandardMaterial;
@@ -54,6 +69,33 @@ interface PieceVisual {
   squashScale: THREE.Vector3;
   idlePhase: number;
   isSelected: boolean;
+  currentOpacity: number;
+}
+
+interface DragState {
+  pointerId: number;
+  pointerType: string;
+  downClientX: number;
+  downClientY: number;
+  originPos: BoardPos;
+  pieceVisual: PieceVisual;
+  legalMoves: Move[];
+  active: boolean;
+  targetX: number;
+  targetZ: number;
+  currentX: number;
+  currentZ: number;
+  velX: number;
+  velZ: number;
+  snappedMove: Move | null;
+}
+
+interface SnapBackAnim {
+  pieceVisual: PieceVisual;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  elapsed: number;
+  duration: number;
 }
 
 interface ActiveMoveAnim {
@@ -66,6 +108,8 @@ interface ActiveMoveAnim {
   impactFired: boolean;
   startPos: THREE.Vector3;
   endPos: THREE.Vector3;
+  arcHeight: number;
+  fromDragDrop: boolean;
   cannonProjectile: THREE.Group | null;
   trailTimer: number;
   onImpact: () => void;
@@ -84,6 +128,9 @@ interface BurstParticle {
 
 export interface SceneCallbacks {
   onSquareClick: (pos: BoardPos) => void;
+  onPieceDragQuery?: (pos: BoardPos) => Move[] | null;
+  onPieceDragStart?: (pos: BoardPos, legalMoves: Move[]) => void;
+  onPieceDragMove?: (move: Move, dropWorldPos: { x: number; y: number; z: number }) => void;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -119,6 +166,7 @@ export class XiangqiSceneController {
   private isTitleMode = true;
   private playerSide: Side = 'red';
   private cameraPreset: CameraPreset = 'player';
+  private monsterOpacity = DEFAULT_MONSTER_OPACITY;
   private camTransitionActive = false;
   private camGoalPos = new THREE.Vector3(0, 4.9, 5.2);
   private camGoalTarget = new THREE.Vector3(0, 0.45, 0.1);
@@ -140,6 +188,19 @@ export class XiangqiSceneController {
   private selectedRingMesh: THREE.Mesh;
   private lastMoveFromMesh: THREE.Mesh;
   private lastMoveToMesh: THREE.Mesh;
+  private currentLegalMoves: Move[] = [];
+
+  // Drag & drop visual guides + state
+  private boardDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -BOARD_Y);
+  private dragOriginRingMesh: THREE.Mesh;
+  private dragDropShadowRing: THREE.Mesh;
+  private dragTargetRingMesh: THREE.Mesh;
+  private dragArcLine: THREE.Line;
+  private dragArcPositions: Float32Array;
+  private dragState: DragState | null = null;
+  private snapBackAnim: SnapBackAnim | null = null;
+  private hoveredPieceId: string | null = null;
+  private activePointers = new Set<number>();
 
   // Shockwaves + Divine Strike Light Pillar + pooled shatter sparks + ambient embers
   private shockwaveMesh: THREE.Mesh;
@@ -277,7 +338,7 @@ export class XiangqiSceneController {
     this.contactShadowGeo = new THREE.CircleGeometry(PIECE_BASE_RADIUS * 1.28, 20);
     this.contactShadowGeo.rotateX(-Math.PI / 2);
     this.contactShadowTex = createContactShadowTexture();
-    this.hitPadGeo = new THREE.CylinderGeometry(PIECE_BASE_RADIUS * 1.08, PIECE_BASE_RADIUS * 1.08, 0.88, 12);
+    this.hitPadGeo = new THREE.CylinderGeometry(PIECE_BASE_RADIUS * 1.04, PIECE_BASE_RADIUS * 1.04, 0.54, 12);
 
     // Piece-specific 3D pedestal architectural accents
     this.wingPylonGeo = new THREE.ConeGeometry(0.048, 0.34, 4);
@@ -305,6 +366,7 @@ export class XiangqiSceneController {
       }),
     );
     this.selectedRingMesh.visible = false;
+    this.selectedRingMesh.renderOrder = 2;
     this.scene.add(this.selectedRingMesh);
 
     const lmGeo = new THREE.RingGeometry(PIECE_BASE_RADIUS * 0.98, PIECE_BASE_RADIUS * 1.15, 24);
@@ -320,6 +382,7 @@ export class XiangqiSceneController {
       }),
     );
     this.lastMoveFromMesh.visible = false;
+    this.lastMoveFromMesh.renderOrder = 1;
     this.scene.add(this.lastMoveFromMesh);
 
     this.lastMoveToMesh = new THREE.Mesh(
@@ -333,9 +396,75 @@ export class XiangqiSceneController {
       }),
     );
     this.lastMoveToMesh.visible = false;
+    this.lastMoveToMesh.renderOrder = 1;
     this.scene.add(this.lastMoveToMesh);
 
     this.scene.add(this.legalMarkersGroup);
+
+    // Drag-and-drop guides: origin anchor ring, live ground projection ring, target snap reticle & arc line
+    const dragOriginGeo = new THREE.RingGeometry(PIECE_BASE_RADIUS * 0.88, PIECE_BASE_RADIUS * 1.06, 28);
+    dragOriginGeo.rotateX(-Math.PI / 2);
+    this.dragOriginRingMesh = new THREE.Mesh(
+      dragOriginGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false,
+      }),
+    );
+    this.dragOriginRingMesh.visible = false;
+    this.dragOriginRingMesh.renderOrder = 5;
+    this.scene.add(this.dragOriginRingMesh);
+
+    const dragFootGeo = new THREE.RingGeometry(PIECE_BASE_RADIUS * 0.62, PIECE_BASE_RADIUS * 0.86, 28);
+    dragFootGeo.rotateX(-Math.PI / 2);
+    this.dragDropShadowRing = new THREE.Mesh(
+      dragFootGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      }),
+    );
+    this.dragDropShadowRing.visible = false;
+    this.dragDropShadowRing.renderOrder = 6;
+    this.scene.add(this.dragDropShadowRing);
+
+    const dragTargetGeo = new THREE.RingGeometry(PIECE_BASE_RADIUS * 1.06, PIECE_BASE_RADIUS * 1.44, 32);
+    dragTargetGeo.rotateX(-Math.PI / 2);
+    this.dragTargetRingMesh = new THREE.Mesh(
+      dragTargetGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.dragTargetRingMesh.visible = false;
+    this.dragTargetRingMesh.renderOrder = 6;
+    this.scene.add(this.dragTargetRingMesh);
+
+    this.dragArcPositions = new Float32Array((DRAG_ARC_SEGMENTS + 1) * 3);
+    const dragArcGeo = new THREE.BufferGeometry();
+    dragArcGeo.setAttribute('position', new THREE.BufferAttribute(this.dragArcPositions, 3));
+    const dragArcMat = new THREE.LineBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    this.dragArcLine = new THREE.Line(dragArcGeo, dragArcMat);
+    this.dragArcLine.visible = false;
+    this.dragArcLine.frustumCulled = false;
+    this.dragArcLine.renderOrder = 6;
+    this.scene.add(this.dragArcLine);
 
     // Dual expanding impact shockwave rings
     const swGeo = new THREE.RingGeometry(0.18, 0.36, 36);
@@ -677,9 +806,12 @@ export class XiangqiSceneController {
   }
 
   public boardToWorld(row: number, col: number, y = BOARD_Y): THREE.Vector3 {
-    const x = (col - 4) * CELL_STEP;
-    const z = (row - 4.5) * CELL_STEP;
+    const { x, z } = boardToWorldXZ(row, col);
     return new THREE.Vector3(x, y, z);
+  }
+
+  public setMonsterOpacity(opacity: number) {
+    this.monsterOpacity = clampMonsterOpacity(opacity);
   }
 
   private getDiscTexture(type: PieceType, side: Side): THREE.CanvasTexture {
@@ -716,7 +848,7 @@ export class XiangqiSceneController {
     type: PieceType,
     rimMat: THREE.MeshStandardMaterial,
     energyColor: number,
-  ): THREE.Object3D | null {
+  ): { group: THREE.Object3D | null; energyMat: THREE.MeshBasicMaterial | null } {
     const energyMat = new THREE.MeshBasicMaterial({
       color: energyColor,
       transparent: true,
@@ -737,11 +869,13 @@ export class XiangqiSceneController {
         }
         const halo = new THREE.Mesh(this.godHaloGeo, energyMat);
         halo.position.set(0, 0.52, -0.06);
+        halo.renderOrder = 3;
         g.add(halo);
-        return g;
+        return { group: g, energyMat };
       }
 
       case 'chariot': {
+        energyMat.dispose();
         const g = new THREE.Group();
         // Twin armored turbine side-blade fins
         for (const sx of [-1, 1]) {
@@ -751,7 +885,7 @@ export class XiangqiSceneController {
           fin.rotation.y = sx * 0.25;
           g.add(fin);
         }
-        return g;
+        return { group: g, energyMat: null };
       }
 
       case 'cannon': {
@@ -760,11 +894,13 @@ export class XiangqiSceneController {
         const ring = new THREE.Mesh(this.targetRingGeo, energyMat);
         ring.position.set(0, 0.36, -0.04);
         ring.rotation.x = 0.22;
+        ring.renderOrder = 3;
         g.add(ring);
-        return g;
+        return { group: g, energyMat };
       }
 
       case 'horse': {
+        energyMat.dispose();
         const g = new THREE.Group();
         // Swept twin speed chevron fins
         for (const sx of [-1, 1]) {
@@ -774,7 +910,7 @@ export class XiangqiSceneController {
           fin.rotation.z = -sx * 0.62;
           g.add(fin);
         }
-        return g;
+        return { group: g, energyMat: null };
       }
 
       case 'elephant': {
@@ -784,9 +920,10 @@ export class XiangqiSceneController {
           const shield = new THREE.Mesh(this.hexShieldGeo, energyMat);
           shield.position.set(sx * 0.27, 0.22, -0.01);
           shield.rotation.y = sx * 0.48;
+          shield.renderOrder = 3;
           g.add(shield);
         }
-        return g;
+        return { group: g, energyMat };
       }
 
       case 'advisor': {
@@ -796,19 +933,21 @@ export class XiangqiSceneController {
           const shard = new THREE.Mesh(this.crystalShardGeo, energyMat);
           shard.scale.set(0.75, 2.2, 0.75);
           shard.position.set(sx * 0.25, 0.32, 0.0);
+          shard.renderOrder = 3;
           g.add(shard);
         }
-        return g;
+        return { group: g, energyMat };
       }
 
       case 'soldier': {
+        energyMat.dispose();
         const g = new THREE.Group();
         const crest = new THREE.Mesh(this.crystalShardGeo, rimMat);
         crest.scale.set(0.7, 1.35, 0.7);
         crest.position.set(0, 0.05, 0.23);
         crest.rotation.x = 0.45;
         g.add(crest);
-        return g;
+        return { group: g, energyMat: null };
       }
     }
   }
@@ -878,6 +1017,7 @@ export class XiangqiSceneController {
     });
     const beamMesh = new THREE.Mesh(this.beamColGeo, beamMat);
     beamMesh.position.y = PIECE_BASE_HEIGHT + 0.12;
+    beamMesh.renderOrder = 3;
     group.add(beamMesh);
 
     // 6. Rising 3D Solid-Vision Yu-Gi-Oh Duel Monster Projection (ZERO rectangular card box!)
@@ -886,12 +1026,14 @@ export class XiangqiSceneController {
 
     const monsterScale = MONSTER_SCALE_BY_TYPE[piece.type];
     const { colorTex, auraTex } = this.getMonsterTextures(piece.type, piece.side);
+    const initialOpacity = this.monsterOpacity;
+    const isInitialOpaque = initialOpacity >= 0.98;
 
     // Layer A: Luminous Solid-Vision Hologram Silhouette Aura behind the monster
     const auraMat = new THREE.MeshBasicMaterial({
       map: auraTex,
       transparent: true,
-      opacity: piece.type === 'general' ? 0.62 : 0.44,
+      opacity: (piece.type === 'general' ? 0.62 : 0.44) * (0.35 + 0.65 * initialOpacity),
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -899,9 +1041,10 @@ export class XiangqiSceneController {
     const auraPlane = new THREE.Mesh(this.unitPlaneGeo, auraMat);
     auraPlane.scale.set(monsterScale * 1.08, monsterScale * 1.08, 1);
     auraPlane.position.set(0, -0.02, -0.028);
+    auraPlane.renderOrder = 3;
     standeePivot.add(auraPlane);
 
-    // Layer B: Dark metallic 3D relief extrusion backing for physical thickness when orbiting!
+    // Layer B: Dark metallic 3D relief extrusion backing (active only in full opaque mode)
     const reliefMat = new THREE.MeshStandardMaterial({
       map: colorTex,
       color: isRed ? 0x26090a : 0x091324,
@@ -911,20 +1054,23 @@ export class XiangqiSceneController {
       metalness: 0.75,
       side: THREE.DoubleSide,
     });
-    const reliefPlane = new THREE.Mesh(this.unitPlaneGeo, reliefMat);
-    reliefPlane.scale.set(monsterScale * 1.005, monsterScale * 1.005, 1);
-    reliefPlane.position.set(0, 0, -0.012);
-    standeePivot.add(reliefPlane);
+    const reliefMesh = new THREE.Mesh(this.unitPlaneGeo, reliefMat);
+    reliefMesh.scale.set(monsterScale * 1.005, monsterScale * 1.005, 1);
+    reliefMesh.position.set(0, 0, -0.012);
+    reliefMesh.visible = isInitialOpaque;
+    standeePivot.add(reliefMesh);
 
-    // Layer C: High-definition full-color transparent Nano Banana 3 Monster Figure (front + back)
+    // Layer C: High-definition full-color translucent Solid-Vision Monster Figure (front + back)
     const frontMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: colorTex,
       emissive: isRed ? 0x220906 : 0x071626,
       emissiveMap: colorTex,
-      emissiveIntensity: 0.38,
-      alphaTest: 0.14,
+      emissiveIntensity: isInitialOpaque ? 0.38 : 0.48,
+      alphaTest: 0.05,
       transparent: true,
+      opacity: initialOpacity,
+      depthWrite: isInitialOpaque,
       roughness: 0.28,
       metalness: 0.12,
       side: THREE.FrontSide,
@@ -932,16 +1078,22 @@ export class XiangqiSceneController {
     const frontMesh = new THREE.Mesh(this.unitPlaneGeo, frontMat);
     frontMesh.scale.set(monsterScale, monsterScale, 1);
     frontMesh.position.set(0, 0, 0.008);
+    frontMesh.renderOrder = 4;
     standeePivot.add(frontMesh);
 
     const backMesh = new THREE.Mesh(this.unitPlaneGeo, frontMat);
     backMesh.scale.set(monsterScale, monsterScale, 1);
     backMesh.position.set(0, 0, -0.024);
     backMesh.rotation.y = Math.PI;
+    backMesh.renderOrder = 4;
     standeePivot.add(backMesh);
 
     // Piece-specific sculpted 3D pedestal architectural accent (wing pylons, shields, crystal shards, halos!)
-    const orbitAccent = this.buildArchetypePedestalAccents(piece.type, rimMat, energyHex);
+    const { group: orbitAccent, energyMat: accentEnergyMat } = this.buildArchetypePedestalAccents(
+      piece.type,
+      rimMat,
+      energyHex,
+    );
     if (orbitAccent) {
       standeePivot.add(orbitAccent);
     }
@@ -956,21 +1108,20 @@ export class XiangqiSceneController {
     });
     const badgeMesh = new THREE.Mesh(this.badgePlaneGeo, badgeMat);
     badgeMesh.position.set(0, 0.06, 0.205);
+    badgeMesh.renderOrder = 5;
     standeePivot.add(badgeMesh);
 
     standeePivot.rotation.x = -0.1;
     group.add(standeePivot);
 
     // 7. Grounded Contact Shadow Disc
-    const shadowMesh = new THREE.Mesh(
-      this.contactShadowGeo,
-      new THREE.MeshBasicMaterial({
-        map: this.contactShadowTex,
-        transparent: true,
-        opacity: 0.62,
-        depthWrite: false,
-      }),
-    );
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    const shadowMesh = new THREE.Mesh(this.contactShadowGeo, shadowMat);
     shadowMesh.position.y = 0.006;
     group.add(shadowMesh);
 
@@ -979,7 +1130,7 @@ export class XiangqiSceneController {
       this.hitPadGeo,
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    hitMesh.position.y = 0.44;
+    hitMesh.position.y = 0.27;
     hitMesh.userData = { pieceId: piece.id, row, col };
     group.add(hitMesh);
 
@@ -992,8 +1143,13 @@ export class XiangqiSceneController {
       standeePivot,
       runeRing,
       orbitAccent,
+      accentEnergyMat,
       auraMat,
+      beamMat,
+      reliefMesh,
       frontMat,
+      shadowMesh,
+      shadowMat,
       hitMesh,
       baseMat,
       rimMat,
@@ -1002,10 +1158,13 @@ export class XiangqiSceneController {
       squashScale: new THREE.Vector3(1, 1, 1),
       idlePhase: row * 0.7 + col * 1.1,
       isSelected: false,
+      currentOpacity: initialOpacity,
     };
   }
 
   public syncBoard(board: BoardGrid) {
+    this.cancelDrag(true);
+    this.snapBackAnim = null;
     this.cancelActiveAnim();
 
     const presentIds = new Set<string>();
@@ -1028,8 +1187,11 @@ export class XiangqiSceneController {
         vis.group.rotation.set(0, 0, 0);
         vis.squashScale.set(1, 1, 1);
         vis.group.scale.set(1, 1, 1);
+        vis.shadowMesh.position.y = 0.006;
+        vis.shadowMesh.scale.setScalar(1);
+        vis.shadowMat.opacity = 0.62;
         vis.baseMat.emissive.setHex(0x000000);
-        vis.frontMat.emissiveIntensity = 0.38;
+        vis.frontMat.emissiveIntensity = this.monsterOpacity >= 0.98 ? 0.38 : 0.48;
         vis.isSelected = false;
       }
     }
@@ -1045,6 +1207,7 @@ export class XiangqiSceneController {
   }
 
   public setSelection(selected: BoardPos | null, legalMoves: Move[]) {
+    this.currentLegalMoves = legalMoves;
     while (this.legalMarkersGroup.children.length > 0) {
       const child = this.legalMarkersGroup.children[0] as THREE.Mesh;
       this.legalMarkersGroup.remove(child);
@@ -1078,6 +1241,7 @@ export class XiangqiSceneController {
       });
       const marker = new THREE.Mesh(geo, mat);
       marker.position.copy(this.boardToWorld(m.to.row, m.to.col, BOARD_Y + 0.022));
+      marker.renderOrder = 2;
       this.legalMarkersGroup.add(marker);
     }
   }
@@ -1137,7 +1301,10 @@ export class XiangqiSceneController {
     intensity: BattleIntensity,
     onImpact: () => void,
     onComplete: () => void,
+    dragDropStartPos?: { x: number; y: number; z: number },
   ) {
+    this.cancelDrag(true);
+    this.snapBackAnim = null;
     this.cancelActiveAnim();
 
     const attacker = this.pieceMap.get(move.piece.id);
@@ -1147,19 +1314,44 @@ export class XiangqiSceneController {
       return;
     }
 
+    attacker.group.rotation.set(0, 0, 0);
     const defender = move.captured ? (this.pieceMap.get(move.captured.id) ?? null) : null;
-    const startPos = this.boardToWorld(move.from.row, move.from.col, BOARD_Y);
+    const originWorldPos = this.boardToWorld(move.from.row, move.from.col, BOARD_Y);
     const endPos = this.boardToWorld(move.to.row, move.to.col, BOARD_Y);
+    const fromDragDrop = Boolean(dragDropStartPos);
+
+    let startPos = originWorldPos.clone();
+    if (dragDropStartPos) {
+      startPos.set(dragDropStartPos.x, Math.max(BOARD_Y, dragDropStartPos.y), dragDropStartPos.z);
+    }
 
     let cannonProjectile: THREE.Group | null = null;
     if (intensity === 'cannonBlast' && defender) {
+      if (fromDragDrop) {
+        // Keep a crisp firing distance along the shot vector so cannonball arc always reads cleanly
+        const toOrigin = _v1.subVectors(originWorldPos, endPos);
+        const totalDist = toOrigin.length();
+        const currentDist = Math.hypot(startPos.x - endPos.x, startPos.z - endPos.z);
+        if (currentDist < 0.85 && totalDist > 0.01) {
+          toOrigin.normalize();
+          const recoilDist = Math.min(totalDist, 0.9);
+          startPos.set(
+            endPos.x + toOrigin.x * recoilDist,
+            BOARD_Y + 0.14,
+            endPos.z + toOrigin.z * recoilDist,
+          );
+        } else {
+          startPos.y = BOARD_Y;
+        }
+      }
       cannonProjectile = this.createCannonProjectile(move.piece.side);
       cannonProjectile.position.copy(startPos).add(new THREE.Vector3(0, 0.56, 0));
       this.scene.add(cannonProjectile);
     }
 
     const isCombat = Boolean(defender);
-    const duration = isCombat ? 0.72 : 0.34;
+    const duration = isCombat ? (fromDragDrop ? 0.56 : 0.72) : fromDragDrop ? 0.16 : 0.34;
+    const arcHeight = isCombat ? (fromDragDrop ? 0.28 : 0.68) : fromDragDrop ? 0.06 : 0.46;
 
     this.activeAnim = {
       move,
@@ -1171,6 +1363,8 @@ export class XiangqiSceneController {
       impactFired: false,
       startPos,
       endPos,
+      arcHeight,
+      fromDragDrop,
       cannonProjectile,
       trailTimer: 0,
       onImpact,
@@ -1236,6 +1430,9 @@ export class XiangqiSceneController {
 
   public setTitleMode(titleMode: boolean) {
     this.isTitleMode = titleMode;
+    if (titleMode) {
+      this.cancelDrag(true);
+    }
     this.controls.enabled = !titleMode;
     if (!titleMode) {
       this.applyCameraPreset(this.cameraPreset, true);
@@ -1286,9 +1483,158 @@ export class XiangqiSceneController {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
-    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
-    this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('blur', this.onWindowBlur);
+    const dom = this.renderer.domElement;
+    // Capture phase ensures piece dragging locks OrbitControls before OrbitControls processes pointerdown
+    dom.addEventListener('pointerdown', this.onPointerDown, { capture: true });
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
+    dom.addEventListener('lostpointercapture', this.onLostPointerCapture);
   }
+
+  private setPointerNdc(clientX: number, clientY: number) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private raycastHitTarget(
+    clientX: number,
+    clientY: number,
+    preferLegalPlaneSquare = false,
+  ): {
+    row: number;
+    col: number;
+    pieceId?: string;
+  } | null {
+    this.setPointerNdc(clientX, clientY);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    // When a piece is already selected and user clicks a legal destination marker on the board,
+    // prevent tall front-row hit cylinders from hijacking the click on the square right behind them.
+    if (preferLegalPlaneSquare && this.currentLegalMoves.length > 0) {
+      if (this.raycaster.ray.intersectPlane(this.boardDragPlane, _v1)) {
+        const col = Math.round(_v1.x / CELL_STEP + 4);
+        const row = Math.round(_v1.z / CELL_STEP + 4.5);
+        if (row >= 0 && row < BOARD_ROWS && col >= 0 && col < BOARD_COLS) {
+          const center = boardToWorldXZ(row, col);
+          if (Math.hypot(_v1.x - center.x, _v1.z - center.z) <= CELL_STEP * 0.46) {
+            const legalMatch = this.currentLegalMoves.find(
+              (m) => m.to.row === row && m.to.col === col,
+            );
+            if (legalMatch) {
+              return { row, col, pieceId: legalMatch.captured?.id };
+            }
+          }
+        }
+      }
+    }
+
+    const hits = this.raycaster.intersectObjects(this.hitTargets, false);
+    if (hits.length === 0) return null;
+
+    // Respect exact near-to-far raycast distance order
+    const first = hits[0].object.userData as { row?: number; col?: number; pieceId?: string };
+    if (typeof first.row === 'number' && typeof first.col === 'number') {
+      return { row: first.row, col: first.col, pieceId: first.pieceId };
+    }
+    return null;
+  }
+
+  private projectPointerToBoardPlane(clientX: number, clientY: number, out: THREE.Vector3): boolean {
+    this.setPointerNdc(clientX, clientY);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    return this.raycaster.ray.intersectPlane(this.boardDragPlane, out) !== null;
+  }
+
+  private hideDragGuides() {
+    this.dragOriginRingMesh.visible = false;
+    this.dragDropShadowRing.visible = false;
+    this.dragTargetRingMesh.visible = false;
+    this.dragArcLine.visible = false;
+  }
+
+  private updateDragArc(origin: BoardPos, toX: number, toZ: number, snappedMove: Move | null) {
+    const start = boardToWorldXZ(origin.row, origin.col);
+    const endX = snappedMove ? boardToWorldXZ(snappedMove.to.row, snappedMove.to.col).x : toX;
+    const endZ = snappedMove ? boardToWorldXZ(snappedMove.to.row, snappedMove.to.col).z : toZ;
+    const dist = Math.hypot(endX - start.x, endZ - start.z);
+    if (dist < 0.08) {
+      this.dragArcLine.visible = false;
+      return;
+    }
+
+    const peakY = BOARD_Y + 0.14 + Math.min(0.85, dist * 0.24);
+    for (let i = 0; i <= DRAG_ARC_SEGMENTS; i++) {
+      const t = i / DRAG_ARC_SEGMENTS;
+      const idx = i * 3;
+      this.dragArcPositions[idx] = THREE.MathUtils.lerp(start.x, endX, t);
+      this.dragArcPositions[idx + 1] = BOARD_Y + 0.03 + Math.sin(t * Math.PI) * (peakY - BOARD_Y);
+      this.dragArcPositions[idx + 2] = THREE.MathUtils.lerp(start.z, endZ, t);
+    }
+    (this.dragArcLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    const lineMat = this.dragArcLine.material as THREE.LineBasicMaterial;
+    if (snappedMove) {
+      lineMat.color.setHex(snappedMove.captured ? 0xf43f5e : 0x34d399);
+      lineMat.opacity = 0.92;
+    } else {
+      lineMat.color.setHex(0xfde047);
+      lineMat.opacity = 0.56;
+    }
+    this.dragArcLine.visible = true;
+  }
+
+  private startSnapBack(vis: PieceVisual, originPos: BoardPos) {
+    this.snapBackAnim = {
+      pieceVisual: vis,
+      startPos: vis.group.position.clone(),
+      endPos: this.boardToWorld(originPos.row, originPos.col, BOARD_Y),
+      elapsed: 0,
+      duration: 0.18,
+    };
+  }
+
+  public cancelDrag(immediate = false) {
+    const drag = this.dragState;
+    if (!drag) return;
+    this.dragState = null;
+
+    const dom = this.renderer.domElement;
+    try {
+      if (dom.hasPointerCapture(drag.pointerId)) {
+        dom.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture is already released
+    }
+
+    this.hideDragGuides();
+    this.controls.enabled = !this.isTitleMode;
+    dom.style.cursor = '';
+
+    if (drag.active) {
+      if (immediate) {
+        drag.pieceVisual.group.position.copy(
+          this.boardToWorld(drag.originPos.row, drag.originPos.col, BOARD_Y),
+        );
+        drag.pieceVisual.group.rotation.set(0, 0, 0);
+        drag.pieceVisual.shadowMesh.position.y = 0.006;
+        drag.pieceVisual.shadowMesh.scale.setScalar(1);
+        drag.pieceVisual.shadowMat.opacity = 0.62;
+      } else {
+        this.startSnapBack(drag.pieceVisual, drag.originPos);
+      }
+    }
+  }
+
+  private onWindowBlur = () => {
+    this.activePointers.clear();
+    this.hoveredPieceId = null;
+    this.cancelDrag(false);
+  };
 
   private onResize = () => {
     if (this.disposed) return;
@@ -1300,9 +1646,9 @@ export class XiangqiSceneController {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    const target = e.target as HTMLElement | null;
+    const target = e.target;
     if (
-      target &&
+      target instanceof HTMLElement &&
       (target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
         target.tagName === 'SELECT' ||
@@ -1319,27 +1665,223 @@ export class XiangqiSceneController {
   };
 
   private onPointerDown = (e: PointerEvent) => {
+    this.activePointers.add(e.pointerId);
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
+
+    // Multi-touch (pinch-zoom / two-finger pan) always cancels piece drag and restores OrbitControls
+    if (this.activePointers.size > 1) {
+      if (this.dragState) {
+        this.cancelDrag(false);
+      }
+      return;
+    }
+
+    if (this.isTitleMode || this.activeAnim || e.button !== 0) return;
+
+    const hit = this.raycastHitTarget(e.clientX, e.clientY, true);
+    if (!hit) return;
+
+    const isLegalTargetClick = this.currentLegalMoves.some(
+      (m) => m.to.row === hit.row && m.to.col === hit.col,
+    );
+    if (isLegalTargetClick) return;
+
+    const legalMoves = this.callbacks.onPieceDragQuery?.({ row: hit.row, col: hit.col }) ?? null;
+    if (!legalMoves || legalMoves.length === 0) return;
+
+    let vis: PieceVisual | undefined = hit.pieceId ? this.pieceMap.get(hit.pieceId) : undefined;
+    if (!vis) {
+      for (const candidate of this.pieceMap.values()) {
+        if (candidate.row === hit.row && candidate.col === hit.col) {
+          vis = candidate;
+          break;
+        }
+      }
+    }
+    if (!vis) return;
+
+    // Lock OrbitControls before it receives pointerdown so dragging a piece never spins the camera
+    this.snapBackAnim = null;
+    this.controls.enabled = false;
+    this.camTransitionActive = false;
+
+    const originWorld = boardToWorldXZ(hit.row, hit.col);
+    this.dragState = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      downClientX: e.clientX,
+      downClientY: e.clientY,
+      originPos: { row: hit.row, col: hit.col },
+      pieceVisual: vis,
+      legalMoves,
+      active: false,
+      targetX: originWorld.x,
+      targetZ: originWorld.z,
+      currentX: vis.group.position.x,
+      currentZ: vis.group.position.z,
+      velX: 0,
+      velZ: 0,
+      snappedMove: null,
+    };
+
+    try {
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer ID
+    }
+    this.renderer.domElement.style.cursor = 'grab';
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    const drag = this.dragState;
+    if (drag && e.pointerId === drag.pointerId) {
+      if (!drag.active) {
+        const dist = Math.hypot(e.clientX - drag.downClientX, e.clientY - drag.downClientY);
+        if (dist < DRAG_START_THRESHOLD_PX) return;
+
+        drag.active = true;
+        this.renderer.domElement.style.cursor = 'grabbing';
+        this.callbacks.onPieceDragStart?.(drag.originPos, drag.legalMoves);
+
+        const originWorld = this.boardToWorld(drag.originPos.row, drag.originPos.col, BOARD_Y + 0.02);
+        this.dragOriginRingMesh.position.copy(originWorld);
+        this.dragOriginRingMesh.visible = true;
+        this.dragDropShadowRing.position.set(drag.currentX, BOARD_Y + 0.026, drag.currentZ);
+        this.dragDropShadowRing.visible = true;
+      }
+
+      if (this.projectPointerToBoardPlane(e.clientX, e.clientY, _v1)) {
+        const clamped = clampDragWorldXZ(_v1.x, _v1.z);
+        const snapped = findSnapDragMove(clamped.x, clamped.z, drag.legalMoves);
+        drag.snappedMove = snapped;
+
+        if (snapped) {
+          const dest = boardToWorldXZ(snapped.to.row, snapped.to.col);
+          // Subtle 38% magnetic pull toward legal square center while staying responsive to pointer
+          drag.targetX = THREE.MathUtils.lerp(clamped.x, dest.x, 0.38);
+          drag.targetZ = THREE.MathUtils.lerp(clamped.z, dest.z, 0.38);
+
+          this.dragTargetRingMesh.position.set(dest.x, BOARD_Y + 0.032, dest.z);
+          (this.dragTargetRingMesh.material as THREE.MeshBasicMaterial).color.setHex(
+            snapped.captured ? 0xf43f5e : 0x34d399,
+          );
+          this.dragTargetRingMesh.visible = true;
+        } else {
+          drag.targetX = clamped.x;
+          drag.targetZ = clamped.z;
+          this.dragTargetRingMesh.visible = false;
+        }
+
+        this.updateDragArc(drag.originPos, drag.targetX, drag.targetZ, snapped);
+      }
+      return;
+    }
+
+    // Desktop hover affordance when idle
+    if (this.isTitleMode || this.activeAnim || drag || e.buttons !== 0 || e.pointerType !== 'mouse') {
+      return;
+    }
+
+    const hit = this.raycastHitTarget(e.clientX, e.clientY, true);
+    if (!hit) {
+      this.hoveredPieceId = null;
+      this.renderer.domElement.style.cursor = '';
+      return;
+    }
+
+    const isLegalDest = this.currentLegalMoves.some(
+      (m) => m.to.row === hit.row && m.to.col === hit.col,
+    );
+    if (isLegalDest) {
+      this.hoveredPieceId = null;
+      this.renderer.domElement.style.cursor = 'pointer';
+      return;
+    }
+
+    const draggableMoves = this.callbacks.onPieceDragQuery?.({ row: hit.row, col: hit.col }) ?? null;
+    if (draggableMoves && draggableMoves.length > 0) {
+      let pieceId = hit.pieceId ?? null;
+      if (!pieceId) {
+        for (const vis of this.pieceMap.values()) {
+          if (vis.row === hit.row && vis.col === hit.col) {
+            pieceId = vis.piece.id;
+            break;
+          }
+        }
+      }
+      this.hoveredPieceId = pieceId;
+      this.renderer.domElement.style.cursor = 'grab';
+      return;
+    }
+
+    this.hoveredPieceId = null;
+    this.renderer.domElement.style.cursor = '';
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+
+    const drag = this.dragState;
+    if (drag && e.pointerId === drag.pointerId) {
+      this.dragState = null;
+      const dom = this.renderer.domElement;
+      try {
+        if (dom.hasPointerCapture(drag.pointerId)) {
+          dom.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Ignore if capture was already released
+      }
+
+      this.hideDragGuides();
+      this.controls.enabled = !this.isTitleMode;
+      dom.style.cursor = '';
+
+      if (!drag.active) {
+        // Below drag threshold: treat as regular click selection/move
+        this.callbacks.onSquareClick(drag.originPos);
+        return;
+      }
+
+      // Refresh final projection at release coordinates so fast flicks land accurately
+      let chosenMove = drag.snappedMove;
+      if (this.projectPointerToBoardPlane(e.clientX, e.clientY, _v1)) {
+        const clamped = clampDragWorldXZ(_v1.x, _v1.z);
+        chosenMove = findSnapDragMove(clamped.x, clamped.z, drag.legalMoves);
+      }
+
+      if (chosenMove && this.callbacks.onPieceDragMove) {
+        const p = drag.pieceVisual.group.position;
+        this.callbacks.onPieceDragMove(chosenMove, { x: p.x, y: p.y, z: p.z });
+      } else {
+        this.startSnapBack(drag.pieceVisual, drag.originPos);
+      }
+      return;
+    }
+
     if (this.isTitleMode) return;
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
     if (Math.hypot(dx, dy) > 8) return;
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    const hit = this.raycastHitTarget(e.clientX, e.clientY, true);
+    if (hit) {
+      this.callbacks.onSquareClick({ row: hit.row, col: hit.col });
+    }
+  };
 
-    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.hitTargets, false);
-    if (hits.length > 0) {
-      const data = hits[0].object.userData as { row?: number; col?: number };
-      if (typeof data.row === 'number' && typeof data.col === 'number') {
-        this.callbacks.onSquareClick({ row: data.row, col: data.col });
-      }
+  private onPointerCancel = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.dragState && e.pointerId === this.dragState.pointerId) {
+      this.cancelDrag(false);
+    }
+  };
+
+  private onLostPointerCapture = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.dragState && e.pointerId === this.dragState.pointerId) {
+      this.cancelDrag(false);
     }
   };
 
@@ -1457,9 +1999,72 @@ export class XiangqiSceneController {
       this.trauma = Math.max(0, this.trauma - animDt * 2.0);
     }
 
-    // 2. Monster Solid-Vision billboarding, summoning circle rotation, holographic aura pulse & breathing
+    // 1.5 Active piece drag tracking & snap-back spring
+    if (this.dragState && this.dragState.active) {
+      const d = this.dragState;
+      const vis = d.pieceVisual;
+      const prevX = d.currentX;
+      const prevZ = d.currentZ;
+      d.currentX = THREE.MathUtils.damp(d.currentX, d.targetX, 24, animDt);
+      d.currentZ = THREE.MathUtils.damp(d.currentZ, d.targetZ, 24, animDt);
+      const safeDt = Math.max(animDt, 0.004);
+      d.velX = THREE.MathUtils.damp(d.velX, (d.currentX - prevX) / safeDt, 16, animDt);
+      d.velZ = THREE.MathUtils.damp(d.velZ, (d.currentZ - prevZ) / safeDt, 16, animDt);
+
+      const liftY = BOARD_Y + (d.pointerType === 'touch' ? 0.42 : 0.34);
+      vis.group.position.x = d.currentX;
+      vis.group.position.z = d.currentZ;
+      vis.group.position.y = THREE.MathUtils.damp(vis.group.position.y, liftY, 20, animDt);
+
+      // Subtle velocity-based lean while carrying the piece
+      vis.group.rotation.z = THREE.MathUtils.clamp(-d.velX * 0.025, -0.15, 0.15);
+      vis.group.rotation.x = THREE.MathUtils.clamp(d.velZ * 0.025, -0.15, 0.15);
+
+      // Keep contact shadow grounded directly on the board plane beneath the lifted piece
+      const hoverHeight = Math.max(0, vis.group.position.y - BOARD_Y);
+      vis.shadowMesh.position.y = -hoverHeight + 0.006;
+      vis.shadowMesh.scale.setScalar(1 + hoverHeight * 0.55);
+      vis.shadowMat.opacity = Math.max(0.24, 0.62 - hoverHeight * 0.7);
+
+      this.dragDropShadowRing.position.set(d.currentX, BOARD_Y + 0.026, d.currentZ);
+      if (this.dragTargetRingMesh.visible) {
+        const pulse = 1 + Math.sin(elapsed * 8.5) * 0.07;
+        this.dragTargetRingMesh.scale.setScalar(pulse);
+      }
+    } else if (this.snapBackAnim) {
+      const sb = this.snapBackAnim;
+      sb.elapsed += animDt;
+      const t = Math.min(1, sb.elapsed / sb.duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      sb.pieceVisual.group.position.lerpVectors(sb.startPos, sb.endPos, ease);
+      sb.pieceVisual.group.rotation.x = THREE.MathUtils.lerp(sb.pieceVisual.group.rotation.x, 0, ease);
+      sb.pieceVisual.group.rotation.z = THREE.MathUtils.lerp(sb.pieceVisual.group.rotation.z, 0, ease);
+
+      const hoverHeight = Math.max(0, sb.pieceVisual.group.position.y - BOARD_Y);
+      sb.pieceVisual.shadowMesh.position.y = -hoverHeight + 0.006;
+      sb.pieceVisual.shadowMesh.scale.setScalar(1 + hoverHeight * 0.55);
+      sb.pieceVisual.shadowMat.opacity = Math.max(0.24, 0.62 - hoverHeight * 0.7);
+
+      if (t >= 1) {
+        sb.pieceVisual.group.position.copy(sb.endPos);
+        sb.pieceVisual.group.rotation.set(0, 0, 0);
+        sb.pieceVisual.shadowMesh.position.y = 0.006;
+        sb.pieceVisual.shadowMesh.scale.setScalar(1);
+        sb.pieceVisual.shadowMat.opacity = 0.62;
+        sb.pieceVisual.squashScale.set(1.08, 0.92, 1.08);
+        this.snapBackAnim = null;
+      }
+    }
+
+    // 2. Monster Solid-Vision billboarding, translucency, summoning circle rotation, aura pulse & breathing
     const isOverhead = this.cameraPreset === 'top' && !this.isTitleMode;
     for (const vis of this.pieceMap.values()) {
+      const isDraggingThis = Boolean(this.dragState?.active && this.dragState.pieceVisual === vis);
+      const isCombatingThis = Boolean(
+        this.activeAnim && (this.activeAnim.attacker === vis || this.activeAnim.defender === vis),
+      );
+      const isHoveredThis = !this.dragState?.active && this.hoveredPieceId === vis.piece.id;
+
       const dx = this.camera.position.x - vis.group.position.x;
       const dz = this.camera.position.z - vis.group.position.z;
       const targetYaw = Math.atan2(dx, dz);
@@ -1468,8 +2073,29 @@ export class XiangqiSceneController {
       const targetPitch = isOverhead ? -0.78 : -0.09;
       vis.standeePivot.rotation.x = THREE.MathUtils.damp(vis.standeePivot.rotation.x, targetPitch, 9, animDt);
 
-      // Spin arcane summoning ring (faster when selected!)
-      const spinSpeed = vis.isSelected ? 2.4 : vis.piece.type === 'general' ? 0.72 : 0.42;
+      // Smoothly transition translucent Solid-Vision hologram opacity
+      const targetOpacity = computeEffectiveMonsterOpacity(this.monsterOpacity, {
+        isSelected: vis.isSelected,
+        isHovered: isHoveredThis,
+        isDragging: isDraggingThis,
+        isCombating: isCombatingThis,
+      });
+      vis.currentOpacity = THREE.MathUtils.damp(vis.currentOpacity, targetOpacity, 14, animDt);
+      const isOpaqueMode = vis.currentOpacity >= 0.98;
+      vis.frontMat.opacity = vis.currentOpacity;
+      vis.frontMat.depthWrite = isOpaqueMode;
+      vis.reliefMesh.visible = isOpaqueMode;
+
+      const isDefenderHitFlash = Boolean(
+        this.activeAnim?.defender === vis && this.activeAnim.impactFired,
+      );
+      if (!isDefenderHitFlash) {
+        vis.frontMat.emissiveIntensity = isOpaqueMode ? 0.38 : isDraggingThis ? 0.6 : 0.48;
+      }
+
+      // Spin arcane summoning ring (faster when selected or dragged!)
+      const spinSpeed =
+        vis.isSelected || isDraggingThis ? 2.4 : vis.piece.type === 'general' ? 0.72 : 0.42;
       vis.runeRing.rotation.z += animDt * spinSpeed * (vis.piece.side === 'red' ? 1 : -1);
 
       // Animate piece-specific 3D pedestal accents
@@ -1484,16 +2110,24 @@ export class XiangqiSceneController {
           vis.orbitAccent.position.y = Math.sin(elapsed * 2.6 + vis.idlePhase) * 0.032;
         }
       }
+      if (vis.accentEnergyMat) {
+        vis.accentEnergyMat.opacity = 0.85 * (0.3 + 0.7 * vis.currentOpacity);
+      }
 
-      // Pulse Solid-Vision holographic aura
-      const baseAura = vis.isSelected ? 0.88 : vis.piece.type === 'general' ? 0.58 : 0.4;
-      vis.auraMat.opacity = baseAura + Math.sin(elapsed * 3.4 + vis.idlePhase) * 0.1;
+      // Pulse Solid-Vision holographic aura & summoning beam scaled with translucency
+      const baseAura =
+        vis.isSelected || isDraggingThis ? 0.86 : vis.piece.type === 'general' ? 0.56 : 0.38;
+      const auraScale = 0.35 + 0.65 * vis.currentOpacity;
+      vis.auraMat.opacity = (baseAura + Math.sin(elapsed * 3.4 + vis.idlePhase) * 0.08) * auraScale;
+      vis.beamMat.opacity =
+        (vis.piece.type === 'general' ? 0.2 : 0.12) * (0.4 + 0.6 * vis.currentOpacity);
 
       // Subtle living monster hover-breathing
-      if (!this.activeAnim || (this.activeAnim.attacker !== vis && this.activeAnim.defender !== vis)) {
+      if (!isCombatingThis) {
         const hoverAmp = vis.piece.type === 'general' ? 0.022 : 0.014;
         const bob = Math.sin(elapsed * 2.4 + vis.idlePhase) * hoverAmp;
-        vis.standeePivot.position.y = PIECE_BASE_HEIGHT + 0.01 + bob + (vis.isSelected ? 0.055 : 0);
+        vis.standeePivot.position.y =
+          PIECE_BASE_HEIGHT + 0.01 + bob + (vis.isSelected || isDraggingThis ? 0.055 : 0);
       }
 
       vis.squashScale.x = THREE.MathUtils.damp(vis.squashScale.x, 1, 12, animDt);
@@ -1541,8 +2175,12 @@ export class XiangqiSceneController {
           const dashT = Math.min(1, t / impactT);
           const easeDash = dashT * dashT * (3 - 2 * dashT);
           a.attacker.group.position.lerpVectors(a.startPos, a.endPos, easeDash);
-          a.attacker.group.position.y = BOARD_Y + Math.sin(dashT * Math.PI) * 0.68;
+          a.attacker.group.position.y += Math.sin(dashT * Math.PI) * a.arcHeight;
           a.attacker.auraMat.opacity = 0.95;
+          const hoverH = Math.max(0, a.attacker.group.position.y - BOARD_Y);
+          a.attacker.shadowMesh.position.y = -hoverH + 0.006;
+          a.attacker.shadowMesh.scale.setScalar(1 + hoverH * 0.4);
+          a.attacker.shadowMat.opacity = Math.max(0.28, 0.62 - hoverH * 0.6);
         }
 
         if (!a.impactFired && t >= impactT) {
@@ -1584,7 +2222,11 @@ export class XiangqiSceneController {
       } else {
         const ease = 1 - Math.pow(1 - t, 3);
         a.attacker.group.position.lerpVectors(a.startPos, a.endPos, ease);
-        a.attacker.group.position.y = BOARD_Y + Math.sin(t * Math.PI) * 0.46;
+        a.attacker.group.position.y += Math.sin(t * Math.PI) * a.arcHeight;
+        const hoverHeight = Math.max(0, a.attacker.group.position.y - BOARD_Y);
+        a.attacker.shadowMesh.position.y = -hoverHeight + 0.006;
+        a.attacker.shadowMesh.scale.setScalar(1 + hoverHeight * 0.4);
+        a.attacker.shadowMat.opacity = Math.max(0.28, 0.62 - hoverHeight * 0.6);
         if (!a.impactFired && t >= 0.9) {
           a.impactFired = true;
           a.attacker.squashScale.set(1.18, 0.82, 1.18);
@@ -1697,13 +2339,27 @@ export class XiangqiSceneController {
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
+    this.cancelDrag(true);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
-    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
-    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
+    dom.removeEventListener('lostpointercapture', this.onLostPointerCapture);
     this.cancelActiveAnim();
     this.controls.dispose();
+    this.dragOriginRingMesh.geometry.dispose();
+    (this.dragOriginRingMesh.material as THREE.Material).dispose();
+    this.dragDropShadowRing.geometry.dispose();
+    (this.dragDropShadowRing.material as THREE.Material).dispose();
+    this.dragTargetRingMesh.geometry.dispose();
+    (this.dragTargetRingMesh.material as THREE.Material).dispose();
+    this.dragArcLine.geometry.dispose();
+    (this.dragArcLine.material as THREE.Material).dispose();
     this.discTextures.forEach((t) => t.dispose());
     this.badgeTextures.forEach((t) => t.dispose());
     this.monsterTextures.forEach((p) => {

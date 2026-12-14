@@ -40,6 +40,12 @@ import {
   isInCheck,
   oppositeSide,
 } from './game/xiangqiRules';
+import {
+  clampMonsterOpacity,
+  cycleMonsterOpacity,
+  loadSavedMonsterOpacity,
+  saveMonsterOpacity,
+} from './scene/boardInteraction';
 import { XiangqiSceneController } from './scene/xiangqiScene';
 
 interface HistorySnapshot {
@@ -101,6 +107,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [bgmEnabled, setBgmEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [monsterOpacity, setMonsterOpacity] = useState<number>(() => loadSavedMonsterOpacity());
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<XiangqiSceneController | null>(null);
@@ -350,9 +357,10 @@ export default function App() {
     }
   }, []);
 
-  const executeMove = useCallback((move: Move) => {
-    const s = stateRef.current;
-    if (s.isAnimating || s.phase !== 'playing') return;
+  const executeMove = useCallback(
+    (move: Move, options?: { fromWorldPos?: { x: number; y: number; z: number } }) => {
+      const s = stateRef.current;
+      if (s.isAnimating || s.phase !== 'playing') return;
 
     const snapshot: HistorySnapshot = {
       board: cloneBoard(s.board),
@@ -572,7 +580,13 @@ export default function App() {
     };
 
     if (sceneRef.current) {
-      sceneRef.current.playMoveAnimation(move, callout.intensity, onImpact, finishMove);
+      sceneRef.current.playMoveAnimation(
+        move,
+        callout.intensity,
+        onImpact,
+        finishMove,
+        options?.fromWorldPos,
+      );
     } else {
       onImpact();
       finishMove();
@@ -609,8 +623,57 @@ export default function App() {
     [executeMove],
   );
 
+  const handlePieceDragQuery = useCallback((pos: BoardPos): Move[] | null => {
+    const s = stateRef.current;
+    if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return null;
+    if (s.turn !== s.playerSide) return null;
+    const piece = s.board[pos.row]?.[pos.col];
+    if (!piece || piece.side !== s.turn) return null;
+    return getLegalMovesForSquare(s.board, pos.row, pos.col);
+  }, []);
+
+  const handlePieceDragStart = useCallback((pos: BoardPos, moves: Move[]) => {
+    const s = stateRef.current;
+    if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
+    if (s.turn !== s.playerSide) return;
+    const alreadySelected =
+      s.selected !== null && s.selected.row === pos.row && s.selected.col === pos.col;
+    setSelected(pos);
+    setLegalMoves(moves);
+    sceneRef.current?.setSelection(pos, moves);
+    if (!alreadySelected) {
+      soundEngine.playSelect();
+    }
+  }, []);
+
+  const handlePieceDragMove = useCallback(
+    (move: Move, dropWorldPos: { x: number; y: number; z: number }) => {
+      const s = stateRef.current;
+      if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
+      if (s.turn !== s.playerSide) return;
+      const piece = s.board[move.from.row]?.[move.from.col];
+      if (!piece || piece.side !== s.turn) return;
+      const legal = getLegalMovesForSquare(s.board, move.from.row, move.from.col);
+      const verified = legal.find(
+        (m) => m.to.row === move.to.row && m.to.col === move.to.col,
+      );
+      if (verified) {
+        executeMove(verified, { fromWorldPos: dropWorldPos });
+      }
+    },
+    [executeMove],
+  );
+
   const handleSquareClickRef = useRef(handleSquareClick);
   handleSquareClickRef.current = handleSquareClick;
+  const handlePieceDragQueryRef = useRef(handlePieceDragQuery);
+  handlePieceDragQueryRef.current = handlePieceDragQuery;
+  const handlePieceDragStartRef = useRef(handlePieceDragStart);
+  handlePieceDragStartRef.current = handlePieceDragStart;
+  const handlePieceDragMoveRef = useRef(handlePieceDragMove);
+  handlePieceDragMoveRef.current = handlePieceDragMove;
+  const monsterOpacityRef = useRef(monsterOpacity);
+  monsterOpacityRef.current = monsterOpacity;
 
   // Mount Three.js WebGL scene ONCE outside HUD reconciliation
   useEffect(() => {
@@ -618,8 +681,13 @@ export default function App() {
     if (!mount) return;
     const ctrl = new XiangqiSceneController(mount, {
       onSquareClick: (pos) => handleSquareClickRef.current(pos),
+      onPieceDragQuery: (pos) => handlePieceDragQueryRef.current(pos),
+      onPieceDragStart: (pos, moves) => handlePieceDragStartRef.current(pos, moves),
+      onPieceDragMove: (move, dropWorldPos) =>
+        handlePieceDragMoveRef.current(move, dropWorldPos),
     });
     sceneRef.current = ctrl;
+    ctrl.setMonsterOpacity(monsterOpacityRef.current);
     ctrl.syncBoard(stateRef.current.board);
     ctrl.setTitleMode(stateRef.current.phase === 'title');
     ctrl.setPlayerSide(stateRef.current.playerSide);
@@ -634,9 +702,16 @@ export default function App() {
     };
   }, [clearPendingTimers]);
 
-  // Cancel any in-flight AI search if we leave playing phase (pause, title, gameover)
+  // Sync monster translucency to 3D scene and persist user preference
+  useEffect(() => {
+    sceneRef.current?.setMonsterOpacity(monsterOpacity);
+    saveMonsterOpacity(monsterOpacity);
+  }, [monsterOpacity]);
+
+  // Cancel any in-flight AI search or active drag if we leave playing phase (pause, title, gameover)
   useEffect(() => {
     if (phase !== 'playing') {
+      sceneRef.current?.cancelDrag(false);
       aiRequestSeqRef.current++;
       aiClient.cancel();
       if (aiTimerRef.current !== null) {
@@ -849,7 +924,15 @@ export default function App() {
     });
   }, []);
 
-  // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Hide HUD H, Mute M, BGM B, Camera 1-4)
+  const handleMonsterOpacityChange = useCallback((next: number) => {
+    setMonsterOpacity(clampMonsterOpacity(next));
+  }, []);
+
+  const handleCycleMonsterOpacity = useCallback(() => {
+    setMonsterOpacity((prev) => cycleMonsterOpacity(prev));
+  }, []);
+
+  // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Hide HUD H, Opacity T, Mute M, BGM B, Camera 1-4)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -899,6 +982,8 @@ export default function App() {
           handleToggleMute();
         } else if (lower === 'b') {
           handleToggleBgm();
+        } else if (lower === 't') {
+          handleCycleMonsterOpacity();
         } else if (phase === 'playing') {
           if (e.key === '1') handleCameraPreset('player');
           else if (e.key === '2') handleCameraPreset('top');
@@ -917,6 +1002,7 @@ export default function App() {
     startFreshGame,
     handleToggleMute,
     handleToggleBgm,
+    handleCycleMonsterOpacity,
     handleCameraPreset,
   ]);
 
@@ -956,6 +1042,7 @@ export default function App() {
           armyForce={armyForce}
           latestBattle={latestBattle}
           cameraPreset={cameraPreset}
+          monsterOpacity={monsterOpacity}
           uiCollapsed={uiCollapsed}
           muted={muted}
           bgmEnabled={bgmEnabled}
@@ -964,6 +1051,7 @@ export default function App() {
           redCapturedChars={redCaptured}
           blackCapturedChars={blackCaptured}
           onCameraPreset={handleCameraPreset}
+          onCycleMonsterOpacity={handleCycleMonsterOpacity}
           onAiMoveNow={handleAiMoveNow}
           onUndo={handleUndo}
           onNewGame={() => startFreshGame()}
@@ -986,8 +1074,10 @@ export default function App() {
         turnCount={turnCount}
         capturedTotal={redCaptured.length + blackCaptured.length}
         armyForce={armyForce}
+        monsterOpacity={monsterOpacity}
         matchSummary={lastMatchSummary}
         myRank={myRank}
+        onMonsterOpacityChange={handleMonsterOpacityChange}
         onResume={() => setPhase('playing')}
         onRestart={() => startFreshGame()}
         onReturnTitle={handleReturnTitle}
