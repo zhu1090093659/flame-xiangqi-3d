@@ -1,4 +1,4 @@
-import { PIECE_ARCHETYPES } from '../game/pieceArt';
+import { getPieceImageUrl } from '../game/pieceArt';
 import type { ArmyForce, BattleLogEntry, CameraPreset, Side } from '../game/types';
 
 interface BattleHudProps {
@@ -13,6 +13,7 @@ interface BattleHudProps {
   cameraPreset: CameraPreset;
   uiCollapsed: boolean;
   muted: boolean;
+  bgmEnabled: boolean;
   voiceEnabled: boolean;
   canUndo: boolean;
   redCapturedChars: string[];
@@ -24,6 +25,7 @@ interface BattleHudProps {
   onOpenRoster: () => void;
   onToggleCollapse: () => void;
   onToggleMute: () => void;
+  onToggleBgm: () => void;
   onToggleVoice: () => void;
   onOpenPause: () => void;
 }
@@ -40,6 +42,7 @@ export function BattleHud({
   cameraPreset,
   uiCollapsed,
   muted,
+  bgmEnabled,
   voiceEnabled,
   canUndo,
   redCapturedChars,
@@ -51,24 +54,24 @@ export function BattleHud({
   onOpenRoster,
   onToggleCollapse,
   onToggleMute,
+  onToggleBgm,
   onToggleVoice,
   onOpenPause,
 }: BattleHudProps) {
-  const latestArt = latestBattle ? PIECE_ARCHETYPES[latestBattle.pieceType] : null;
+  const latestImgUrl = latestBattle ? getPieceImageUrl(latestBattle.pieceType, latestBattle.side) : null;
   const isRedTurn = turn === 'red';
 
   return (
     <div className="hud-root" aria-label="对战信息界面">
-      {/* Top Fighting-Game Style PK Army Morale / Force Bar */}
       {!uiCollapsed && (
         <div className="pk-top-bar">
-          {/* Red Army Gauge */}
+          {/* Red Duelist LP / Army Gauge */}
           <div className={`faction-gauge red ${isRedTurn ? 'is-active' : ''}`}>
             <div className="faction-header">
               <span className="faction-name">
-                赤炎红军 {playerSide === 'red' ? '· 我方' : '· 敌军'}
+                炽炎神域 {playerSide === 'red' ? '· 我方' : '· 对手'}
               </span>
-              <span className="faction-force-num">{armyForce.red}</span>
+              <span className="faction-force-num">LP {armyForce.red}</span>
             </div>
             <div className="force-track">
               <div
@@ -77,33 +80,33 @@ export function BattleHud({
               />
             </div>
             {blackCapturedChars.length > 0 && (
-              <div className="captured-inline" aria-label="红方斩获敌将">
-                斩获: {blackCapturedChars.slice(-8).join(' ')}
+              <div className="captured-inline" aria-label="红方击破怪兽">
+                破坏: {blackCapturedChars.slice(-8).join(' ')}
               </div>
             )}
           </div>
 
           {/* Center Round / Turn / Check Crest */}
           <div className={`turn-crest ${inCheckSide ? 'check-alert' : ''}`}>
-            <div className="turn-round-kicker">第 {turnCount} 回合</div>
+            <div className="turn-round-kicker">TURN {turnCount}</div>
             <div className="turn-main-status" data-testid="turn-status">
               {inCheckSide
-                ? `${inCheckSide === 'red' ? '红帅' : '黑将'}告急 · 将军!`
+                ? `${inCheckSide === 'red' ? '红方主龙' : '黑方主龙'}告急 · 将军!`
                 : isAiThinking
-                  ? '敌军运筹中...'
+                  ? '对手决斗思考中...'
                   : isRedTurn
-                    ? '红方出招'
-                    : '黑方出招'}
+                    ? '红方行动回合'
+                    : '黑方行动回合'}
             </div>
           </div>
 
-          {/* Black Army Gauge + Compact Icon Utility Buttons */}
+          {/* Black Duelist LP / Army Gauge + Audio & Pause Icons */}
           <div className="pk-top-right">
             <div className={`faction-gauge black ${!isRedTurn ? 'is-active' : ''}`}>
               <div className="faction-header">
-                <span className="faction-force-num">{armyForce.black}</span>
+                <span className="faction-force-num">LP {armyForce.black}</span>
                 <span className="faction-name">
-                  {playerSide === 'black' ? '我方 · ' : '敌军 · '}玄铁黑军
+                  {playerSide === 'black' ? '我方 · ' : '对手 · '}冥雷暗影
                 </span>
               </div>
               <div className="force-track right-align">
@@ -113,13 +116,32 @@ export function BattleHud({
                 />
               </div>
               {redCapturedChars.length > 0 && (
-                <div className="captured-inline right-align" aria-label="黑方斩获敌将">
-                  斩获: {redCapturedChars.slice(-8).join(' ')}
+                <div className="captured-inline right-align" aria-label="黑方击破怪兽">
+                  破坏: {redCapturedChars.slice(-8).join(' ')}
                 </div>
               )}
             </div>
 
             <div className="top-utility-icons">
+              <button
+                type="button"
+                className={`icon-util-btn ${bgmEnabled && !muted ? 'on' : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleBgm();
+                }}
+                tabIndex={-1}
+                aria-label={bgmEnabled ? '关闭热血 BGM' : '开启热血 BGM'}
+                title={bgmEnabled ? '热血 BGM：开 [B]' : '热血 BGM：关 [B]'}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                  {(!bgmEnabled || muted) && <path d="M3 3l18 18" />}
+                </svg>
+              </button>
+
               <button
                 type="button"
                 className={`icon-util-btn ${!muted ? 'on' : ''}`}
@@ -128,8 +150,8 @@ export function BattleHud({
                   onToggleMute();
                 }}
                 tabIndex={-1}
-                aria-label={muted ? '开启音效' : '静音音效'}
-                title={muted ? '开启音效 [M]' : '静音音效 [M]'}
+                aria-label={muted ? '开启全部音频' : '静音全部音频'}
+                title={muted ? '静音中 [M]' : '音效与音乐：开 [M]'}
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M11 5L6 9H2v6h4l5 4V5z" />
@@ -153,7 +175,7 @@ export function BattleHud({
                 }}
                 tabIndex={-1}
                 aria-label={voiceEnabled ? '关闭台词语音朗读' : '开启台词语音朗读'}
-                title={voiceEnabled ? '台词朗读：开' : '台词朗读：关'}
+                title={voiceEnabled ? '战吼朗读：开' : '战吼朗读：关'}
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -182,8 +204,8 @@ export function BattleHud({
         </div>
       )}
 
-      {/* Live Hot-Blooded Battle Cry Dialogue Box (fires on EVERY move) */}
-      {!uiCollapsed && latestBattle && latestArt && (
+      {/* Live Duel Monster Battle Cry Box */}
+      {!uiCollapsed && latestBattle && latestImgUrl && (
         <div
           className={`battle-speech-box ${latestBattle.side} ${latestBattle.intensity}`}
           key={latestBattle.id}
@@ -193,10 +215,10 @@ export function BattleHud({
         >
           <div className={`speech-portrait-frame ${latestBattle.side}`}>
             <img
-              src={latestArt.imageUrl}
+              src={latestImgUrl}
               alt={latestBattle.heroTitle}
               referrerPolicy="no-referrer"
-              className={`speech-portrait-img ${latestBattle.side === 'black' ? 'black-grade' : ''}`}
+              className="speech-portrait-img"
             />
             <span className={`speech-rank-seal ${latestBattle.side}`}>{latestBattle.pieceChar}</span>
           </div>
@@ -213,8 +235,8 @@ export function BattleHud({
             {latestBattle.damageNumber > 0 && (
               <div className="speech-impact-line">
                 {latestBattle.capturedChar
-                  ? `击破【${latestBattle.capturedChar}】${latestBattle.capturedTitle} · 伤害 -${latestBattle.damageNumber}`
-                  : `震慑敌帅 · 士气打击 -${latestBattle.damageNumber}`}
+                  ? `破坏【${latestBattle.capturedChar}】${latestBattle.capturedTitle} · 战斗伤害 -${latestBattle.damageNumber}`
+                  : `神威震慑主龙 · 生命值打击 -${latestBattle.damageNumber}`}
               </div>
             )}
           </div>
@@ -242,7 +264,7 @@ export function BattleHud({
                 className={`dock-btn ${cameraPreset === 'player' ? 'active' : ''}`}
                 onClick={() => onCameraPreset('player')}
               >
-                实战视角
+                决斗视角
               </button>
               <button
                 type="button"
@@ -291,14 +313,14 @@ export function BattleHud({
                 className="dock-btn"
                 onClick={onOpenRoster}
               >
-                武将图鉴
+                怪兽图鉴
               </button>
               <button
                 type="button"
                 className="dock-btn"
                 onClick={onNewGame}
               >
-                重开战局
+                重开决斗
               </button>
             </div>
           </div>

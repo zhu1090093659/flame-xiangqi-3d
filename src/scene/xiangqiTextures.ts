@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { PIECE_ARCHETYPES, getPieceChar } from '../game/pieceArt';
+import { getPieceChar, getPieceImageUrl } from '../game/pieceArt';
 import type { PieceType, Side } from '../game/types';
 
 /**
- * Generates a crisp 2048x2048 Chinese Chess (Xiangqi) rosewood & inlaid-gold board CanvasTexture.
+ * Generates a sleek Obsidian-Gold & Solid-Vision Yu-Gi-Oh Duel Arena Chinese Chess board texture.
  */
 export function createXiangqiBoardTexture(maxAnisotropy: number): {
   map: THREE.CanvasTexture;
@@ -16,28 +16,14 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  // Base imperial dark sandalwood / mahogany lacquer gradient
+  // Base imperial dark obsidian-mahogany border
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-  bgGrad.addColorStop(0, '#3a2216');
-  bgGrad.addColorStop(0.5, '#4b2d1d');
-  bgGrad.addColorStop(1, '#311c12');
+  bgGrad.addColorStop(0, '#13111c');
+  bgGrad.addColorStop(0.5, '#1d1726');
+  bgGrad.addColorStop(1, '#100e18');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle wood grain fibers
-  ctx.save();
-  for (let i = 0; i < 180; i++) {
-    const x = (i / 180) * width;
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(20, 10, 5, 0.14)' : 'rgba(130, 82, 46, 0.08)';
-    ctx.lineWidth = 2 + (i % 4);
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.bezierCurveTo(x + Math.sin(i) * 18, height * 0.33, x - Math.cos(i) * 18, height * 0.66, x, height);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Warm parchment-amber inner playing field with soft vignette
   const padX = 96;
   const padY = 96;
   const gridW = width - padX * 2;
@@ -45,58 +31,57 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
   const stepX = gridW / 8;
   const stepY = gridH / 9;
 
-  const fieldGrad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.5,
-    60,
-    width * 0.5,
-    height * 0.5,
-    width * 0.68,
-  );
-  fieldGrad.addColorStop(0, '#c89b62');
-  fieldGrad.addColorStop(0.68, '#a67742');
-  fieldGrad.addColorStop(1, '#7c532a');
+  // Dual-faction Duel Field playing surface: warm dark bronze-crimson south (Red) vs obsidian-indigo north (Black)
+  const fieldGrad = ctx.createLinearGradient(0, padY - 36, 0, padY + gridH + 36);
+  fieldGrad.addColorStop(0, '#131d2e');
+  fieldGrad.addColorStop(0.42, '#1a2234');
+  fieldGrad.addColorStop(0.5, '#131824');
+  fieldGrad.addColorStop(0.58, '#2b1819');
+  fieldGrad.addColorStop(1, '#261414');
   ctx.fillStyle = fieldGrad;
   ctx.fillRect(padX - 36, padY - 36, gridW + 72, gridH + 72);
 
-  // Subtle weathered ink patina inside the field
-  ctx.fillStyle = 'rgba(38, 22, 10, 0.08)';
-  for (let i = 0; i < 65; i++) {
-    const rx = padX + ((i * 197) % gridW);
-    const ry = padY + ((i * 271) % gridH);
-    const rr = 14 + (i % 30);
+  // Subtle geometric Solid-Vision hexagonal / diagonal circuit sheen
+  ctx.save();
+  ctx.strokeStyle = 'rgba(234, 179, 8, 0.055)';
+  ctx.lineWidth = 1.5;
+  for (let i = -12; i < 24; i++) {
     ctx.beginPath();
-    ctx.arc(rx, ry, rr, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(padX - 36 + i * 64, padY - 36);
+    ctx.lineTo(padX - 36 + i * 64 - 260, padY + gridH + 36);
+    ctx.stroke();
   }
+  ctx.restore();
 
-  // Outer carved bronze frame around playing field
-  ctx.strokeStyle = '#3b1e0e';
-  ctx.lineWidth = 10;
+  // Outer carved gold-and-obsidian duel frame
+  ctx.strokeStyle = '#4c3416';
+  ctx.lineWidth = 12;
   ctx.strokeRect(padX - 24, padY - 24, gridW + 48, gridH + 48);
 
-  ctx.strokeStyle = '#e5be6b';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#f2c662';
+  ctx.lineWidth = 3.2;
   ctx.strokeRect(padX - 18, padY - 18, gridW + 36, gridH + 36);
 
-  // Chu River / Han Border (楚河 · 汉界) band between row 4 and row 5
+  // Chu River / Han Border (楚河 · 汉界) glowing holographic rift between row 4 and row 5
   const riverTop = padY + stepY * 4;
   const riverGrad = ctx.createLinearGradient(padX, riverTop, padX + gridW, riverTop + stepY);
-  riverGrad.addColorStop(0, '#1e2c35');
-  riverGrad.addColorStop(0.5, '#2b404d');
-  riverGrad.addColorStop(1, '#1e2c35');
+  riverGrad.addColorStop(0, '#0a1929');
+  riverGrad.addColorStop(0.28, '#17253d');
+  riverGrad.addColorStop(0.5, '#2b1b2e');
+  riverGrad.addColorStop(0.72, '#3a161c');
+  riverGrad.addColorStop(1, '#1f0e14');
   ctx.fillStyle = riverGrad;
   ctx.fillRect(padX, riverTop, gridW, stepY);
 
-  // Shimmering gold-and-mist water ripples inside the river
+  // Luminous energy currents inside the Chu River rift
   ctx.save();
-  ctx.strokeStyle = 'rgba(186, 226, 238, 0.22)';
-  ctx.lineWidth = 2;
   for (let w = 0; w < 5; w++) {
+    ctx.strokeStyle = w % 2 === 0 ? 'rgba(56, 189, 248, 0.28)' : 'rgba(251, 146, 60, 0.24)';
+    ctx.lineWidth = 2.2;
     const wy = riverTop + 14 + w * ((stepY - 28) / 4);
     ctx.beginPath();
-    for (let wx = padX; wx <= padX + gridW; wx += 24) {
-      const oy = Math.sin(wx * 0.025 + w * 1.3) * 4;
+    for (let wx = padX; wx <= padX + gridW; wx += 20) {
+      const oy = Math.sin(wx * 0.028 + w * 1.4) * 4.5;
       if (wx === padX) ctx.moveTo(wx, wy + oy);
       else ctx.lineTo(wx, wy + oy);
     }
@@ -104,9 +89,12 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
   }
   ctx.restore();
 
-  // Grid lines (deep ink with subtle highlight)
-  ctx.strokeStyle = '#261409';
-  ctx.lineWidth = 3.5;
+  // Luminous inlaid metallic-gold Xiangqi Grid Lines
+  ctx.save();
+  ctx.strokeStyle = 'rgba(234, 189, 92, 0.78)';
+  ctx.lineWidth = 3.2;
+  ctx.shadowColor = 'rgba(245, 158, 11, 0.35)';
+  ctx.shadowBlur = 4;
 
   // 10 horizontal lines
   for (let r = 0; r < 10; r++) {
@@ -137,39 +125,47 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
       ctx.stroke();
     }
   }
+  ctx.restore();
 
-  // Palace diagonal crosses (九宫格)
-  const drawPalace = (startRow: number) => {
+  // Glowing faction Palace Zones (九宫格)
+  const drawPalace = (startRow: number, isRedPalace: boolean) => {
     const x1 = padX + 3 * stepX;
     const x2 = padX + 5 * stepX;
     const y1 = padY + startRow * stepY;
     const y2 = padY + (startRow + 2) * stepY;
+
+    ctx.save();
+    ctx.fillStyle = isRedPalace ? 'rgba(220, 38, 38, 0.11)' : 'rgba(14, 165, 233, 0.11)';
+    ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+
+    ctx.strokeStyle = isRedPalace ? 'rgba(251, 146, 60, 0.85)' : 'rgba(125, 211, 252, 0.85)';
+    ctx.lineWidth = 3.2;
+    ctx.shadowColor = isRedPalace ? 'rgba(239, 68, 68, 0.55)' : 'rgba(56, 189, 248, 0.55)';
+    ctx.shadowBlur = 8;
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.moveTo(x2, y1);
     ctx.lineTo(x1, y2);
     ctx.stroke();
+    ctx.restore();
   };
-  drawPalace(0);
-  drawPalace(7);
+  drawPalace(0, false);
+  drawPalace(7, true);
 
-  // Cannon & Soldier star markers (炮位 / 兵位十字花)
+  // Cannon & Soldier summoning star markers (炮位 / 兵位十字花)
   const drawStarMarker = (r: number, c: number) => {
     const cx = padX + c * stepX;
     const cy = padY + r * stepY;
     const d = 8;
     const arm = 14;
-    ctx.strokeStyle = '#261409';
+    ctx.strokeStyle = r < 5 ? 'rgba(125, 211, 252, 0.72)' : 'rgba(253, 224, 71, 0.72)';
     ctx.lineWidth = 2.6;
 
     const corners: [number, number][] = [];
-    if (c > 0) {
-      corners.push([-1, -1], [-1, 1]);
-    }
-    if (c < 8) {
-      corners.push([1, -1], [1, 1]);
-    }
+    if (c > 0) corners.push([-1, -1], [-1, 1]);
+    if (c < 8) corners.push([1, -1], [1, 1]);
+
     for (const [sx, sy] of corners) {
       ctx.beginPath();
       ctx.moveTo(cx + sx * d, cy + sy * (d + arm));
@@ -196,32 +192,33 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
     [6, 8],
   ].forEach(([r, c]) => drawStarMarker(r, c));
 
-  // Calligraphic "楚河" & "汉界" positioned cleanly in open gaps between soldiers
+  // Luminous holographic "楚 河 · 汉 界" inscription
   ctx.save();
-  ctx.font = '700 46px "Noto Serif SC", "Songti SC", "KaiTi", serif';
+  ctx.font = '900 46px "Noto Serif SC", "Songti SC", "KaiTi", serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f5d78e';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
-  ctx.shadowBlur = 8;
-  ctx.fillText('楚 河', padX + gridW * 0.36, riverTop + stepY * 0.52);
-  ctx.fillText('汉 界', padX + gridW * 0.64, riverTop + stepY * 0.52);
+  ctx.fillStyle = '#fef08a';
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.75)';
+  ctx.shadowBlur = 14;
+  ctx.fillText('楚 河', padX + gridW * 0.34, riverTop + stepY * 0.52);
+  ctx.shadowColor = 'rgba(249, 115, 22, 0.85)';
+  ctx.fillText('汉 界', padX + gridW * 0.66, riverTop + stepY * 0.52);
   ctx.restore();
 
-  // Golden brass corner rivets
+  // Corner duel energy nodes
   const rivets = [
-    [36, 36],
-    [width - 36, 36],
-    [36, height - 36],
-    [width - 36, height - 36],
+    [38, 38],
+    [width - 38, 38],
+    [38, height - 38],
+    [width - 38, height - 38],
   ];
   for (const [rx, ry] of rivets) {
-    ctx.fillStyle = '#d4a64a';
+    ctx.fillStyle = '#eab308';
     ctx.beginPath();
     ctx.arc(rx, ry, 10, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#5c3c11';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 2.5;
     ctx.stroke();
   }
 
@@ -229,15 +226,15 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAnisotropy;
 
-  // Grayscale bump map for subtle engraved lines & grain
+  // Engraved metallic panel bump map
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = 512;
   bumpCanvas.height = 512;
   const bCtx = bumpCanvas.getContext('2d')!;
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 400; i++) {
-    const shade = 112 + ((i * 29) % 32);
+  for (let i = 0; i < 360; i++) {
+    const shade = 114 + ((i * 29) % 28);
     bCtx.fillStyle = `rgb(${shade},${shade},${shade})`;
     bCtx.fillRect((i * 73) % 512, 0, 2, 512);
   }
@@ -249,7 +246,7 @@ export function createXiangqiBoardTexture(maxAnisotropy: number): {
 }
 
 /**
- * Creates a crisp traditional carved Chinese calligraphy disc texture for the flat top of each piece base.
+ * Creates a crisp metallic Duel Disk medallion texture for the top of each piece pedestal.
  */
 export function createPieceDiscTexture(
   type: PieceType,
@@ -266,42 +263,52 @@ export function createPieceDiscTexture(
   const cx = size / 2;
   const cy = size / 2;
 
-  // Carved jade/lacquer background
-  const grad = ctx.createRadialGradient(cx - 24, cy - 28, 12, cx, cy, 124);
+  const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, 126);
   if (isRed) {
-    grad.addColorStop(0, '#f8e6c4');
-    grad.addColorStop(0.7, '#d8b47c');
-    grad.addColorStop(1, '#8c5328');
+    grad.addColorStop(0, '#4f1214');
+    grad.addColorStop(0.68, '#280a0c');
+    grad.addColorStop(1, '#120507');
   } else {
-    grad.addColorStop(0, '#2a3442');
-    grad.addColorStop(0.7, '#141a24');
-    grad.addColorStop(1, '#080b10');
+    grad.addColorStop(0, '#10263b');
+    grad.addColorStop(0.68, '#0b1422');
+    grad.addColorStop(1, '#060910');
   }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // Double engraved concentric rings
-  ctx.strokeStyle = isRed ? '#b31b1b' : '#64c5d8';
+  // Outer duel ring + arcane ticks
+  ctx.strokeStyle = isRed ? '#facc15' : '#38bdf8';
   ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.arc(cx, cy, 108, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 110, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = isRed ? '#d49a3a' : '#a8c2cf';
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = isRed ? 'rgba(249, 115, 22, 0.85)' : 'rgba(139, 92, 246, 0.85)';
+  ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(cx, cy, 94, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Traditional bold Chinese rank calligraphy
+  // Cardinal energy notches
+  ctx.strokeStyle = isRed ? '#fde68a' : '#bae6fd';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 95, cy + Math.sin(a) * 95);
+    ctx.lineTo(cx + Math.cos(a) * 109, cy + Math.sin(a) * 109);
+    ctx.stroke();
+  }
+
+  // Crisp glowing traditional Chinese chess character (always legible from overhead!)
   const char = getPieceChar(type, side);
-  ctx.font = '900 124px "Noto Serif SC", "Songti SC", "KaiTi", serif';
+  ctx.font = '900 120px "Noto Serif SC", "Songti SC", "KaiTi", serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isRed ? '#9e1116' : '#d8f3fa';
-  ctx.shadowColor = isRed ? 'rgba(255, 224, 155, 0.45)' : 'rgba(56, 189, 248, 0.45)';
-  ctx.shadowBlur = 6;
-  ctx.fillText(char, cx, cy + 8);
+  ctx.fillStyle = isRed ? '#fef3c7' : '#e0f2fe';
+  ctx.shadowColor = isRed ? 'rgba(239, 68, 68, 0.95)' : 'rgba(56, 189, 248, 0.95)';
+  ctx.shadowBlur = 14;
+  ctx.fillText(char, cx, cy + 6);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -310,124 +317,229 @@ export function createPieceDiscTexture(
 }
 
 /**
- * Creates a live CanvasTexture for the 3D hero standee crest on top of each piece.
- * Draws an immediate crisp painted emblem first, then upgrades seamlessly once the generated portrait loads.
+ * Generates a glowing Yu-Gi-Oh Arcane Summoning Magic Circle texture placed beneath each monster pedestal.
  */
-export function createHeroStandeeTexture(
+export function createSummonRuneTexture(side: Side, maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+  const isRed = side === 'red';
+
+  const primary = isRed ? '#fb923c' : '#38bdf8';
+  const bright = isRed ? '#fef08a' : '#c4b5fd';
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Outer luminous ring
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 4.5;
+  ctx.shadowColor = primary;
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 114, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Dashed runic inner ring
+  ctx.save();
+  ctx.setLineDash([12, 8]);
+  ctx.strokeStyle = bright;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 98, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Hexagram / duel star geometry
+  ctx.strokeStyle = isRed ? 'rgba(251, 191, 36, 0.55)' : 'rgba(56, 189, 248, 0.55)';
+  ctx.lineWidth = 2.2;
+  for (let offset = 0; offset < 2; offset++) {
+    ctx.beginPath();
+    for (let i = 0; i <= 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + (offset * Math.PI) / 3;
+      const px = cx + Math.cos(a) * 96;
+      const py = cy + Math.sin(a) * 96;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  // 12 radial glyph pips
+  ctx.fillStyle = bright;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * 106, cy + Math.sin(a) * 106, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Creates a crisp compact front pedestal rank badge (帅/将/车/马/炮/相/仕/兵) so rank is readable at low angles.
+ */
+export function createRankBadgeTexture(
   type: PieceType,
   side: Side,
   maxAnisotropy: number,
-  onReady?: () => void,
 ): THREE.CanvasTexture {
-  const size = 512;
+  const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const isRed = side === 'red';
-  const char = getPieceChar(type, side);
-  const meta = PIECE_ARCHETYPES[type];
+  const cx = size / 2;
+  const cy = size / 2;
 
-  const drawFrameAndSeal = () => {
-    // Bottom scrim for legibility
-    const scrim = ctx.createLinearGradient(0, size * 0.64, 0, size);
-    scrim.addColorStop(0, 'rgba(8, 8, 12, 0)');
-    scrim.addColorStop(1, isRed ? 'rgba(42, 8, 8, 0.92)' : 'rgba(6, 16, 26, 0.94)');
-    ctx.fillStyle = scrim;
-    ctx.fillRect(0, size * 0.62, size, size * 0.38);
+  ctx.clearRect(0, 0, size, size);
 
-    // Ornate faction inner border
-    ctx.strokeStyle = isRed ? '#f0be5b' : '#7dd3fc';
-    ctx.lineWidth = 14;
-    ctx.strokeRect(10, 10, size - 20, size - 20);
-
-    ctx.strokeStyle = isRed ? '#991b1b' : '#1e3a5f';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(24, 24, size - 48, size - 48);
-
-    // Bottom hero rank nameplate
-    ctx.font = '700 32px "Noto Serif SC", "Songti SC", serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = isRed ? '#fde68a' : '#bae6fd';
-    ctx.shadowColor = 'rgba(0,0,0,0.95)';
-    ctx.shadowBlur = 8;
-    const label = isRed ? meta.redHeroName : meta.blackHeroName;
-    ctx.fillText(label, size * 0.5, size - 42);
-
-    // Top-right calligraphy seal medallion (帅/将 etc.)
-    const sx = size - 78;
-    const sy = 78;
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = isRed ? '#991b1b' : '#0f172a';
-    ctx.beginPath();
-    ctx.arc(sx, sy, 52, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = isRed ? '#fcd34d' : '#7dd3fc';
-    ctx.lineWidth = 5;
-    ctx.stroke();
-
-    ctx.font = '900 58px "Noto Serif SC", "Songti SC", serif';
-    ctx.fillStyle = isRed ? '#fef3c7' : '#e0f2fe';
-    ctx.shadowBlur = 0;
-    ctx.fillText(char, sx, sy + 4);
-  };
-
-  // Immediate fallback background before image load completes
-  const grad = ctx.createRadialGradient(256, 210, 20, 256, 256, 300);
+  // Hexagonal / circular crest badge
+  const grad = ctx.createRadialGradient(cx, cy - 10, 6, cx, cy, 56);
   if (isRed) {
-    grad.addColorStop(0, '#7f1d1d');
-    grad.addColorStop(1, '#1a0909');
+    grad.addColorStop(0, '#b91c1c');
+    grad.addColorStop(1, '#450a0a');
   } else {
-    grad.addColorStop(0, '#0f3047');
-    grad.addColorStop(1, '#070b14');
+    grad.addColorStop(0, '#0c4a6e');
+    grad.addColorStop(1, '#08111f');
   }
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  drawFrameAndSeal();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 54, 0, Math.PI * 2);
+  ctx.fill();
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = maxAnisotropy;
+  ctx.strokeStyle = isRed ? '#facc15' : '#7dd3fc';
+  ctx.lineWidth = 6;
+  ctx.stroke();
 
-  // Load generated hero portrait asynchronously & apply faction color grading
+  const char = getPieceChar(type, side);
+  ctx.font = '900 66px "Noto Serif SC", "Songti SC", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = isRed ? '#fef9c3' : '#e0f2fe';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+  ctx.shadowBlur = 6;
+  ctx.fillText(char, cx, cy + 4);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export interface MonsterProjectionTextures {
+  colorTex: THREE.CanvasTexture;
+  auraTex: THREE.CanvasTexture;
+}
+
+/**
+ * Loads the transparent-background Nano Banana 3 Yu-Gi-Oh Duel Monster cutout PNG and generates:
+ *  - `colorTex`: Full-color high-definition transparent figure texture (ZERO square box!)
+ *  - `auraTex`: Matching silhouette Solid-Vision holographic energy glow rim texture
+ */
+export function createMonsterProjectionTextures(
+  type: PieceType,
+  side: Side,
+  maxAnisotropy: number,
+  onReady?: () => void,
+): MonsterProjectionTextures {
+  const size = 768;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const colorCtx = colorCanvas.getContext('2d')!;
+
+  const auraCanvas = document.createElement('canvas');
+  auraCanvas.width = 384;
+  auraCanvas.height = 384;
+  const auraCtx = auraCanvas.getContext('2d')!;
+
+  const isRed = side === 'red';
+  const char = getPieceChar(type, side);
+
+  // Subtle holographic summoning emblem placeholder until PNG finishes decoding
+  colorCtx.clearRect(0, 0, size, size);
+  const phGrad = colorCtx.createRadialGradient(size / 2, size * 0.52, 24, size / 2, size * 0.52, size * 0.34);
+  phGrad.addColorStop(0, isRed ? 'rgba(251, 146, 60, 0.72)' : 'rgba(56, 189, 248, 0.72)');
+  phGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  colorCtx.fillStyle = phGrad;
+  colorCtx.beginPath();
+  colorCtx.arc(size / 2, size * 0.52, size * 0.34, 0, Math.PI * 2);
+  colorCtx.fill();
+  colorCtx.font = '900 180px "Noto Serif SC", "Songti SC", serif';
+  colorCtx.textAlign = 'center';
+  colorCtx.textBaseline = 'middle';
+  colorCtx.fillStyle = isRed ? '#fef08a' : '#e0f2fe';
+  colorCtx.fillText(char, size / 2, size * 0.52);
+
+  const colorTex = new THREE.CanvasTexture(colorCanvas);
+  colorTex.colorSpace = THREE.SRGBColorSpace;
+  colorTex.anisotropy = maxAnisotropy;
+
+  const auraTex = new THREE.CanvasTexture(auraCanvas);
+  auraTex.colorSpace = THREE.SRGBColorSpace;
+
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
-    ctx.save();
-    ctx.clearRect(0, 0, size, size);
-    if (!isRed) {
-      // Cool obsidian-jade / moonlit thunder color grade for Black faction
-      ctx.filter = 'hue-rotate(188deg) saturate(0.92) contrast(1.1) brightness(0.94)';
-    } else {
-      ctx.filter = 'saturate(1.12) contrast(1.06)';
-    }
-    ctx.drawImage(img, 0, 0, size, size);
-    ctx.restore();
+    // 1. Crisp full-color transparent figure with slight anime contrast punch
+    colorCtx.clearRect(0, 0, size, size);
+    colorCtx.save();
+    colorCtx.filter = isRed
+      ? 'contrast(1.06) saturate(1.08)'
+      : 'contrast(1.07) saturate(1.06)';
+    colorCtx.drawImage(img, 0, 0, size, size);
+    colorCtx.restore();
+    colorTex.needsUpdate = true;
 
-    if (!isRed) {
-      // Subtle cyan-steel edge vignette to cement Black team identity
-      ctx.save();
-      ctx.globalCompositeOperation = 'color';
-      ctx.fillStyle = 'rgba(22, 78, 99, 0.24)';
-      ctx.fillRect(0, 0, size, size);
-      ctx.restore();
+    // 2. Build glowing silhouette aura mask for Solid Vision holographic backing layer!
+    auraCtx.clearRect(0, 0, 384, 384);
+    auraCtx.save();
+    auraCtx.shadowColor = isRed ? '#ff6b1a' : '#38bdf8';
+    auraCtx.shadowBlur = 22;
+    // Draw tinted silhouette several times to produce vibrant uniform rim halo
+    auraCtx.drawImage(img, 0, 0, 384, 384);
+    auraCtx.globalCompositeOperation = 'source-in';
+    const auraGrad = auraCtx.createLinearGradient(0, 0, 0, 384);
+    if (isRed) {
+      auraGrad.addColorStop(0, '#fde047');
+      auraGrad.addColorStop(0.55, '#f97316');
+      auraGrad.addColorStop(1, '#dc2626');
     } else {
-      ctx.save();
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.fillStyle = 'rgba(220, 38, 38, 0.16)';
-      ctx.fillRect(0, 0, size, size);
-      ctx.restore();
+      auraGrad.addColorStop(0, '#7dd3fc');
+      auraGrad.addColorStop(0.55, '#38bdf8');
+      auraGrad.addColorStop(1, '#7c3aed');
     }
+    auraCtx.fillStyle = auraGrad;
+    auraCtx.fillRect(0, 0, 384, 384);
+    auraCtx.restore();
 
-    drawFrameAndSeal();
-    texture.needsUpdate = true;
+    // Add outer soft luminous bloom pass around the silhouette
+    const bloomCanvas = document.createElement('canvas');
+    bloomCanvas.width = 384;
+    bloomCanvas.height = 384;
+    const bCtx = bloomCanvas.getContext('2d')!;
+    bCtx.filter = 'blur(10px)';
+    bCtx.drawImage(auraCanvas, 0, 0);
+    auraCtx.save();
+    auraCtx.globalCompositeOperation = 'lighter';
+    auraCtx.drawImage(bloomCanvas, 0, 0);
+    auraCtx.restore();
+
+    auraTex.needsUpdate = true;
     onReady?.();
   };
-  img.src = meta.imageUrl;
+  img.src = getPieceImageUrl(type, side);
 
-  return texture;
+  return { colorTex, auraTex };
 }
 
 /**
@@ -440,11 +552,10 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.34)');
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+  grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.36)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  return tex;
+  return new THREE.CanvasTexture(canvas);
 }

@@ -30,33 +30,25 @@ export function TitleScreen({
             height="58"
             aria-hidden="true"
           >
-            <rect
-              x="4"
-              y="4"
-              width="56"
-              height="56"
-              rx="8"
-              fill="#7f1d1d"
-              stroke="#eab308"
+            <polygon
+              points="32,4 58,18 58,46 32,60 6,46 6,18"
+              fill="#450a0a"
+              stroke="#facc15"
               strokeWidth="2.5"
             />
-            <rect
-              x="10"
-              y="10"
-              width="44"
-              height="44"
-              rx="4"
+            <polygon
+              points="32,11 51,21 51,43 32,53 13,43 13,21"
               fill="none"
-              stroke="#fde68a"
+              stroke="#fb923c"
               strokeWidth="1.2"
-              opacity="0.7"
+              opacity="0.75"
             />
             <text
               x="32"
-              y="42"
+              y="41"
               textAnchor="middle"
               fill="#fef3c7"
-              fontSize="30"
+              fontSize="28"
               fontWeight="900"
               fontFamily="'Noto Serif SC', 'Songti SC', serif"
             >
@@ -64,59 +56,59 @@ export function TitleScreen({
             </text>
           </svg>
           <div>
-            <h1 className="title-heading">烈焰象棋</h1>
-            <p className="title-subheading">楚汉争锋 · 3D 热血武将回合 PK</p>
+            <h1 className="title-heading">怪兽象棋 3D</h1>
+            <p className="title-subheading">立体影像怪兽召唤 · 热血回合决斗</p>
           </div>
         </div>
 
         <p className="title-desc">
-          三十二位绝世武将降临九霄战台。每一次落子皆有专属热血战吼，吃子触发回合制奥义对决，隔山打牛、卧槽绝杀一气呵成。
+          十四大专属决斗怪兽全息降临楚河汉界。炽炎神域与冥雷暗影正面交锋，每一次落子触发怪兽奥义演出与燃魂摇滚交响对战。
         </p>
 
         <div className="title-options">
           <div className="option-row">
-            <span className="option-label">选择阵营</span>
+            <span className="option-label">选择卡组阵营</span>
             <div className="segmented-bar" role="group" aria-label="选择阵营">
               <button
                 type="button"
                 className={`seg-btn ${playerSide === 'red' ? 'active red' : ''}`}
                 onClick={() => onSelectSide('red')}
               >
-                执红先手 · 赤炎军
+                执红先手 · 炽炎神域
               </button>
               <button
                 type="button"
                 className={`seg-btn ${playerSide === 'black' ? 'active black' : ''}`}
                 onClick={() => onSelectSide('black')}
               >
-                执黑后手 · 玄铁军
+                执黑后手 · 冥雷暗影
               </button>
             </div>
           </div>
 
           <div className="option-row">
-            <span className="option-label">敌将战力</span>
+            <span className="option-label">对手决斗等级</span>
             <div className="segmented-bar" role="group" aria-label="选择难度">
               <button
                 type="button"
                 className={`seg-btn ${difficulty === 'easy' ? 'active' : ''}`}
                 onClick={() => onSelectDifficulty('easy')}
               >
-                初出茅庐
+                见习决斗者
               </button>
               <button
                 type="button"
                 className={`seg-btn ${difficulty === 'normal' ? 'active' : ''}`}
                 onClick={() => onSelectDifficulty('normal')}
               >
-                沙场宿将
+                大师决斗者
               </button>
               <button
                 type="button"
                 className={`seg-btn ${difficulty === 'hard' ? 'active' : ''}`}
                 onClick={() => onSelectDifficulty('hard')}
               >
-                霸王无双
+                决斗王
               </button>
             </div>
           </div>
@@ -129,20 +121,20 @@ export function TitleScreen({
             data-start="true"
             onClick={onStart}
           >
-            开始对决
+            开始决斗
           </button>
           <button
             type="button"
             className="btn-secondary-gold"
             onClick={onOpenRoster}
           >
-            武将图鉴
+            怪兽图鉴
           </button>
         </div>
       </div>
 
       <div className="title-controls-hint">
-        点击棋子行棋 · 左键拖拽旋转视角 · 滚轮缩放 · WASD 平移镜头 · Enter 或 Space 快速开战
+        点击棋子行棋 · 左键拖拽旋转视角 · 滚轮缩放 · WASD 平移 · B 切换 BGM · M 静音 · Enter 开战
       </div>
     </div>
   );

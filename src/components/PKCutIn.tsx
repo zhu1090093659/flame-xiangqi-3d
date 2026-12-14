@@ -1,4 +1,4 @@
-import { PIECE_ARCHETYPES } from '../game/pieceArt';
+import { getPieceImageUrl } from '../game/pieceArt';
 import type { BattleLogEntry } from '../game/types';
 
 interface PKCutInProps {
@@ -7,16 +7,16 @@ interface PKCutInProps {
 
 export function PKCutIn({ event }: PKCutInProps) {
   if (!event) return null;
-  const art = PIECE_ARCHETYPES[event.pieceType];
+  const imageUrl = getPieceImageUrl(event.pieceType, event.side);
 
   const badgeText =
     event.intensity === 'checkmate'
-      ? '绝杀奥义!!'
+      ? '终结奥义!! DUEL FINISH'
       : event.intensity === 'check'
-        ? '将军!! CHECK'
+        ? '将军宣告!! CHECK'
         : event.intensity === 'cannonBlast'
-          ? '隔山打牛 · 烈焰轰杀'
-          : '破敌斩杀!!';
+          ? '隔山爆裂破!! CANNON BURST'
+          : '战斗破坏!! MONSTER CLASH';
 
   return (
     <div
@@ -27,12 +27,12 @@ export function PKCutIn({ event }: PKCutInProps) {
     >
       <div className="pk-cutin-slash" />
       <div className="pk-cutin-band">
-        <div className="pk-cutin-portrait-wrap">
+        <div className={`pk-cutin-portrait-wrap ${event.side}`}>
           <img
-            src={art.imageUrl}
+            src={imageUrl}
             alt={event.heroTitle}
             referrerPolicy="no-referrer"
-            className={`pk-cutin-portrait ${event.side === 'black' ? 'black-grade' : ''}`}
+            className="pk-cutin-portrait"
           />
           <span className={`pk-cutin-char ${event.side}`}>{event.pieceChar}</span>
         </div>
@@ -45,7 +45,7 @@ export function PKCutIn({ event }: PKCutInProps) {
 
         {event.damageNumber > 0 && (
           <div className="pk-cutin-dmg">
-            <span className="pk-dmg-label">{event.capturedChar ? `斩【${event.capturedChar}】` : '震慑'}</span>
+            <span className="pk-dmg-label">{event.capturedChar ? `破坏【${event.capturedChar}】` : '神威震慑'}</span>
             <span className="pk-dmg-value">-{event.damageNumber}</span>
           </div>
         )}

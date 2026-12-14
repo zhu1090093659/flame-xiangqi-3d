@@ -13,6 +13,8 @@ import {
 } from './xiangqiRules';
 import { chooseBestMove } from './xiangqiAI';
 import { generateBattleCallout } from './battleLines';
+import { getPieceImageUrl, PIECE_ARCHETYPES, PIECE_ORDER } from './pieceArt';
+import { soundEngine } from './soundEngine';
 import type { BoardGrid, Piece, PieceType, Side } from './types';
 
 function emptyBoard(): BoardGrid {
@@ -174,4 +176,33 @@ test('Chinese notation and hot-blooded battle callout format properly', () => {
         m.to.col === aiMove.to.col,
     ),
   );
+});
+
+test('All 7 piece archetypes provide distinct Red & Black Yu-Gi-Oh monster assets and stats', () => {
+  assert.equal(PIECE_ORDER.length, 7);
+  for (const type of PIECE_ORDER) {
+    const meta = PIECE_ARCHETYPES[type];
+    const redUrl = getPieceImageUrl(type, 'red');
+    const blackUrl = getPieceImageUrl(type, 'black');
+    assert.ok(redUrl.length > 0 && !redUrl.startsWith('data:image/svg+xml'));
+    assert.ok(blackUrl.length > 0 && !blackUrl.startsWith('data:image/svg+xml'));
+    assert.notEqual(redUrl, blackUrl);
+    assert.ok(meta.level >= 4 && meta.level <= 12);
+    assert.ok(meta.atkPoints >= 1500 && meta.defPoints >= 1500);
+  }
+});
+
+test('Sound engine safely handles BGM mood, cannon launch, cut-in, and piece impacts outside browser DOM', () => {
+  soundEngine.setBgmMood('battle');
+  soundEngine.setBgmMood('climax');
+  soundEngine.setBgmEnabled(false);
+  assert.equal(soundEngine.isBgmEnabled(), false);
+  soundEngine.setBgmEnabled(true);
+  assert.equal(soundEngine.isBgmEnabled(), true);
+  soundEngine.playDuelStart();
+  soundEngine.playCutIn('cannonBlast');
+  soundEngine.playCannonLaunch();
+  soundEngine.playMove('cannonBlast', 'cannon', 'chariot');
+  soundEngine.playMove('checkmate', 'general', 'general');
+  soundEngine.playGameOver(true);
 });

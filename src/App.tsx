@@ -72,6 +72,7 @@ export default function App() {
   const [uiCollapsed, setUiCollapsed] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [bgmEnabled, setBgmEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -81,7 +82,6 @@ export default function App() {
   const aiTimerRef = useRef<number | null>(null);
   const gameOverTimerRef = useRef<number | null>(null);
 
-  // Refs for stable callbacks inside Three.js event handlers
   const stateRef = useRef({
     phase,
     board,
@@ -123,10 +123,35 @@ export default function App() {
     return null;
   }, [board, phase]);
 
-  // Sync document.body.dataset.state for accessibility & automated state inspection
+  // Sync document.body.dataset.state for accessibility & automated inspection
   useEffect(() => {
     document.body.dataset.state = phase;
   }, [phase]);
+
+  // Dynamically shift BGM intensity: Title -> Battle -> Climax (Check or low-LP endgame!)
+  useEffect(() => {
+    if (phase === 'title') {
+      soundEngine.setBgmMood('title');
+      return;
+    }
+    if (phase === 'playing') {
+      const isEndgame = Math.min(armyForce.redPercent, armyForce.blackPercent) <= 58;
+      soundEngine.setBgmMood(inCheckSide || isEndgame ? 'climax' : 'battle');
+    }
+  }, [phase, inCheckSide, armyForce.redPercent, armyForce.blackPercent]);
+
+  // Unlock Web Audio + start BGM smoothly on first user interaction anywhere
+  useEffect(() => {
+    const unlock = () => {
+      soundEngine.unlockAndStartBgm(stateRef.current.phase === 'title' ? 'title' : 'battle');
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
 
   const clearPendingTimers = useCallback(() => {
     if (aiTimerRef.current !== null) {
@@ -143,114 +168,119 @@ export default function App() {
     }
   }, []);
 
-  const executeMove = useCallback(
-    (move: Move) => {
-      const s = stateRef.current;
-      if (s.isAnimating || s.phase !== 'playing') return;
+  const executeMove = useCallback((move: Move) => {
+    const s = stateRef.current;
+    if (s.isAnimating || s.phase !== 'playing') return;
 
-      const snapshot: HistorySnapshot = {
-        board: cloneBoard(s.board),
-        turn: s.turn,
-        turnCount: s.turnCount,
-        lastMove: s.lastMove,
-        redCaptured: [...s.redCaptured],
-        blackCaptured: [...s.blackCaptured],
-        latestBattle: s.latestBattle,
-      };
+    const snapshot: HistorySnapshot = {
+      board: cloneBoard(s.board),
+      turn: s.turn,
+      turnCount: s.turnCount,
+      lastMove: s.lastMove,
+      redCaptured: [...s.redCaptured],
+      blackCaptured: [...s.blackCaptured],
+      latestBattle: s.latestBattle,
+    };
 
-      const nextBoard = applyMove(s.board, move);
-      const nextTurn = oppositeSide(s.turn);
-      const nextOutcome = getGameOutcome(nextBoard, nextTurn);
-      const causesCheck = isInCheck(nextBoard, nextTurn);
-      const isCheckmate = nextOutcome.winner !== null;
+    const nextBoard = applyMove(s.board, move);
+    const nextTurn = oppositeSide(s.turn);
+    const nextOutcome = getGameOutcome(nextBoard, nextTurn);
+    const causesCheck = isInCheck(nextBoard, nextTurn);
+    const isCheckmate = nextOutcome.winner !== null;
 
-      const notation = formatXiangqiNotation(move);
-      const callout = generateBattleCallout(move, {
-        isCheck: causesCheck,
-        isCheckmate,
-        turnNumber: s.turnCount,
-      });
+    const notation = formatXiangqiNotation(move);
+    const callout = generateBattleCallout(move, {
+      isCheck: causesCheck,
+      isCheckmate,
+      turnNumber: s.turnCount,
+    });
 
-      const entry: BattleLogEntry = {
-        id: battleSeqRef.current++,
-        turnNumber: s.turnCount,
-        side: move.piece.side,
-        pieceType: move.piece.type,
-        pieceChar: callout.pieceChar,
-        heroTitle: callout.heroTitle,
-        notation,
-        skillName: callout.skillName,
-        dialogue: callout.dialogue,
-        intensity: callout.intensity,
-        capturedChar: callout.capturedChar,
-        capturedTitle: callout.capturedTitle,
-        damageNumber: callout.damageNumber,
-        isCheck: causesCheck,
-        isCheckmate,
-      };
+    const entry: BattleLogEntry = {
+      id: battleSeqRef.current++,
+      turnNumber: s.turnCount,
+      side: move.piece.side,
+      pieceType: move.piece.type,
+      pieceChar: callout.pieceChar,
+      heroTitle: callout.heroTitle,
+      notation,
+      skillName: callout.skillName,
+      dialogue: callout.dialogue,
+      intensity: callout.intensity,
+      capturedChar: callout.capturedChar,
+      capturedTitle: callout.capturedTitle,
+      damageNumber: callout.damageNumber,
+      isCheck: causesCheck,
+      isCheckmate,
+    };
 
-      setHistory((prev) => [...prev.slice(-24), snapshot]);
-      setSelected(null);
-      setLegalMoves([]);
-      setIsAnimating(true);
-      setLatestBattle(entry);
-      sceneRef.current?.setSelection(null, []);
+    setHistory((prev) => [...prev.slice(-24), snapshot]);
+    setSelected(null);
+    setLegalMoves([]);
+    setIsAnimating(true);
+    setLatestBattle(entry);
+    sceneRef.current?.setSelection(null, []);
 
-      // Show high-impact PK Cut-In on Captures, Cannon Blasts, Checks, or Checkmates
-      if (
-        callout.intensity === 'capture' ||
-        callout.intensity === 'cannonBlast' ||
-        callout.intensity === 'check' ||
-        callout.intensity === 'checkmate'
-      ) {
-        setCutInEvent(entry);
-        if (cutInTimerRef.current !== null) window.clearTimeout(cutInTimerRef.current);
-        cutInTimerRef.current = window.setTimeout(() => {
-          setCutInEvent(null);
-          cutInTimerRef.current = null;
-        }, 1450);
-      }
+    // High-impact PK Cut-In + synchronized anime slash swoosh!
+    if (
+      callout.intensity === 'capture' ||
+      callout.intensity === 'cannonBlast' ||
+      callout.intensity === 'check' ||
+      callout.intensity === 'checkmate'
+    ) {
+      soundEngine.playCutIn(callout.intensity);
+      setCutInEvent(entry);
+      if (cutInTimerRef.current !== null) window.clearTimeout(cutInTimerRef.current);
+      cutInTimerRef.current = window.setTimeout(() => {
+        setCutInEvent(null);
+        cutInTimerRef.current = null;
+      }, 1500);
+    }
 
-      const finishMove = () => {
-        setBoard(nextBoard);
-        setTurn(nextTurn);
-        setTurnCount((prev) => prev + 1);
-        setLastMove({ from: move.from, to: move.to });
-        if (move.captured) {
-          const capChar = getPieceChar(move.captured.type, move.captured.side);
-          if (move.captured.side === 'red') {
-            setRedCaptured((prev) => [...prev, capChar]);
-          } else {
-            setBlackCaptured((prev) => [...prev, capChar]);
-          }
+    // Fire plasma cannon charge & muzzle launch sound right when cannon fires!
+    if (callout.intensity === 'cannonBlast' && move.captured) {
+      soundEngine.playCannonLaunch();
+    }
+
+    const finishMove = () => {
+      setBoard(nextBoard);
+      setTurn(nextTurn);
+      setTurnCount((prev) => prev + 1);
+      setLastMove({ from: move.from, to: move.to });
+      if (move.captured) {
+        const capChar = getPieceChar(move.captured.type, move.captured.side);
+        if (move.captured.side === 'red') {
+          setRedCaptured((prev) => [...prev, capChar]);
+        } else {
+          setBlackCaptured((prev) => [...prev, capChar]);
         }
-        sceneRef.current?.syncBoard(nextBoard);
-        sceneRef.current?.setLastMove(move.from, move.to);
-        setIsAnimating(false);
-
-        if (nextOutcome.winner) {
-          setOutcome(nextOutcome);
-          gameOverTimerRef.current = window.setTimeout(() => {
-            setPhase('gameover');
-            gameOverTimerRef.current = null;
-          }, 620);
-        }
-      };
-
-      const onImpact = () => {
-        soundEngine.playMove(callout.intensity);
-        soundEngine.speakBattleLine(callout.dialogue, move.piece.side);
-      };
-
-      if (sceneRef.current) {
-        sceneRef.current.playMoveAnimation(move, callout.intensity, onImpact, finishMove);
-      } else {
-        onImpact();
-        finishMove();
       }
-    },
-    [],
-  );
+      sceneRef.current?.syncBoard(nextBoard);
+      sceneRef.current?.setLastMove(move.from, move.to);
+      setIsAnimating(false);
+
+      if (nextOutcome.winner) {
+        setOutcome(nextOutcome);
+        const didPlayerWin = nextOutcome.winner === stateRef.current.playerSide;
+        gameOverTimerRef.current = window.setTimeout(() => {
+          soundEngine.playGameOver(didPlayerWin);
+          setPhase('gameover');
+          gameOverTimerRef.current = null;
+        }, 620);
+      }
+    };
+
+    const onImpact = () => {
+      soundEngine.playMove(callout.intensity, move.piece.type, move.captured?.type ?? null);
+      soundEngine.speakBattleLine(callout.dialogue, move.piece.side);
+    };
+
+    if (sceneRef.current) {
+      sceneRef.current.playMoveAnimation(move, callout.intensity, onImpact, finishMove);
+    } else {
+      onImpact();
+      finishMove();
+    }
+  }, []);
 
   const handleSquareClick = useCallback(
     (pos: BoardPos) => {
@@ -258,18 +288,14 @@ export default function App() {
       if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
       if (s.turn !== s.playerSide) return;
 
-      // Check if clicking one of the currently highlighted legal destination squares
       if (s.selected) {
-        const chosen = s.legalMoves.find(
-          (m) => m.to.row === pos.row && m.to.col === pos.col,
-        );
+        const chosen = s.legalMoves.find((m) => m.to.row === pos.row && m.to.col === pos.col);
         if (chosen) {
           executeMove(chosen);
           return;
         }
       }
 
-      // Otherwise check if clicking own piece
       const clickedPiece = s.board[pos.row]?.[pos.col];
       if (clickedPiece && clickedPiece.side === s.turn) {
         const moves = getLegalMovesForSquare(s.board, pos.row, pos.col);
@@ -362,6 +388,9 @@ export default function App() {
       setRosterOpen(false);
       setPhase('playing');
 
+      soundEngine.unlockAndStartBgm('battle');
+      soundEngine.playDuelStart();
+
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -391,7 +420,6 @@ export default function App() {
   const handleUndo = useCallback(() => {
     if (isAnimating || isAiThinking || history.length === 0) return;
     clearPendingTimers();
-    // Roll back to the player's previous turn when possible (2 plies if AI already replied)
     let targetIndex = history.length - 1;
     if (history.length >= 2 && history[targetIndex].turn !== playerSide) {
       targetIndex = history.length - 2;
@@ -425,6 +453,7 @@ export default function App() {
     setRosterOpen(false);
     setCutInEvent(null);
     setPhase('title');
+    soundEngine.setBgmMood('title');
     sceneRef.current?.setTitleMode(true);
   }, [clearPendingTimers]);
 
@@ -432,6 +461,17 @@ export default function App() {
     setMuted((prev) => {
       const next = !prev;
       soundEngine.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleBgm = useCallback(() => {
+    setBgmEnabled((prev) => {
+      const next = !prev;
+      soundEngine.setBgmEnabled(next);
+      if (next && !soundEngine.isMuted()) {
+        soundEngine.unlockAndStartBgm(stateRef.current.phase === 'title' ? 'title' : 'battle');
+      }
       return next;
     });
   }, []);
@@ -444,7 +484,7 @@ export default function App() {
     });
   }, []);
 
-  // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Hide HUD H, Mute M, Camera 1-4)
+  // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Hide HUD H, Mute M, BGM B, Camera 1-4)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -480,6 +520,8 @@ export default function App() {
           setUiCollapsed((prev) => !prev);
         } else if (lower === 'm') {
           handleToggleMute();
+        } else if (lower === 'b') {
+          handleToggleBgm();
         } else if (phase === 'playing') {
           if (e.key === '1') handleCameraPreset('player');
           else if (e.key === '2') handleCameraPreset('top');
@@ -491,11 +533,10 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, rosterOpen, startFreshGame, handleToggleMute, handleCameraPreset]);
+  }, [phase, rosterOpen, startFreshGame, handleToggleMute, handleToggleBgm, handleCameraPreset]);
 
   return (
     <main className="app-shell">
-      {/* Isolated WebGL mount container — never re-mounted on HUD updates */}
       <div
         ref={canvasMountRef}
         className="canvas-mount"
@@ -529,6 +570,7 @@ export default function App() {
           cameraPreset={cameraPreset}
           uiCollapsed={uiCollapsed}
           muted={muted}
+          bgmEnabled={bgmEnabled}
           voiceEnabled={voiceEnabled}
           canUndo={history.length > 0}
           redCapturedChars={redCaptured}
@@ -540,6 +582,7 @@ export default function App() {
           onOpenRoster={() => setRosterOpen(true)}
           onToggleCollapse={() => setUiCollapsed((prev) => !prev)}
           onToggleMute={handleToggleMute}
+          onToggleBgm={handleToggleBgm}
           onToggleVoice={handleToggleVoice}
           onOpenPause={() => setPhase('paused')}
         />

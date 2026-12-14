@@ -62,9 +62,17 @@ button:focus-visible {
   height: 100%;
 }
 
-/* Faction Color Grading on Black Pieces Portraits */
-.black-grade {
-  filter: hue-rotate(188deg) saturate(0.92) contrast(1.1) brightness(0.94);
+/* Yu-Gi-Oh Solid Vision Monster Art Backdrop & Aura */
+.speech-portrait-frame.red,
+.pk-cutin-portrait-wrap.red,
+.roster-portrait-box.red {
+  background: radial-gradient(circle at 50% 42%, rgba(234, 88, 12, 0.42), rgba(127, 29, 29, 0.56) 54%, #14080b 100%);
+}
+
+.speech-portrait-frame.black,
+.pk-cutin-portrait-wrap.black,
+.roster-portrait-box.black {
+  background: radial-gradient(circle at 50% 42%, rgba(56, 189, 248, 0.36), rgba(30, 27, 75, 0.62) 54%, #070b14 100%);
 }
 
 /* =========================================================================
@@ -292,21 +300,22 @@ button:focus-visible {
 
 .pk-top-bar {
   position: fixed;
-  top: 14px;
-  left: 18px;
-  right: 18px;
+  top: 12px;
+  left: 16px;
+  right: 16px;
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) auto minmax(260px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: start;
-  gap: 14px;
+  gap: 12px;
   pointer-events: none;
 }
 
 .faction-gauge {
+  min-width: 0;
   background: var(--surface-lacquer);
   border: 1px solid var(--border-gold);
   border-radius: 6px;
-  padding: 9px 14px;
+  padding: 8px 13px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   pointer-events: auto;
   transition: border-color 0.2s ease;
@@ -341,9 +350,11 @@ button:focus-visible {
 
 .faction-force-num {
   font-variant-numeric: tabular-nums;
-  font-size: 1.02rem;
+  font-size: 0.98rem;
   font-weight: 800;
   color: var(--gold-bright);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .force-track {
@@ -422,25 +433,28 @@ button:focus-visible {
 }
 
 .pk-top-right {
+  min-width: 0;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
 }
 
 .pk-top-right .faction-gauge {
   flex: 1;
+  min-width: 0;
 }
 
 .top-utility-icons {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   pointer-events: auto;
 }
 
 .icon-util-btn {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 6px;
   background: var(--surface-lacquer);
   border: 1px solid var(--border-gold);
@@ -463,18 +477,19 @@ button:focus-visible {
    ========================================================================= */
 .battle-speech-box {
   position: fixed;
-  left: 20px;
-  bottom: 92px;
-  max-width: min(500px, calc(100vw - 40px));
+  left: 18px;
+  bottom: 106px;
+  max-width: min(460px, calc(100vw - 36px));
   background: var(--surface-lacquer-strong);
   border: 1.5px solid var(--border-gold-strong);
   border-radius: 8px;
-  padding: 12px 16px;
+  padding: 11px 15px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 13px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
   pointer-events: none;
+  z-index: 16;
   animation: speechSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -515,8 +530,14 @@ button:focus-visible {
 .speech-portrait-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  padding: 2px;
   display: block;
+  filter: drop-shadow(0 0 8px rgba(251, 146, 60, 0.55));
+}
+
+.speech-portrait-frame.black .speech-portrait-img {
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.65));
 }
 
 .speech-rank-seal {
@@ -645,11 +666,11 @@ button:focus-visible {
 
 .pk-cutin-portrait-wrap {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 108px;
+  height: 108px;
   flex-shrink: 0;
   border-radius: 8px;
-  overflow: hidden;
+  overflow: visible;
   border: 2px solid #fde68a;
 }
 
@@ -658,9 +679,15 @@ button:focus-visible {
 }
 
 .pk-cutin-portrait {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  width: 118%;
+  height: 118%;
+  margin: -9% 0 0 -9%;
+  object-fit: contain;
+  filter: drop-shadow(0 0 14px rgba(251, 146, 60, 0.78));
+}
+
+.pk-cutin-stage.black .pk-cutin-portrait {
+  filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.85));
 }
 
 .pk-cutin-char {
@@ -786,26 +813,26 @@ button:focus-visible {
   background: var(--surface-lacquer-strong);
   border: 1px solid var(--border-gold);
   border-radius: 8px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
 }
 
 .dock-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
   justify-content: center;
 }
 
 .dock-divider {
   width: 1px;
-  height: 24px;
+  height: 22px;
   background: rgba(234, 179, 8, 0.28);
 }
 
@@ -813,9 +840,9 @@ button:focus-visible {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--ink-text);
-  padding: 8px 14px;
+  padding: 7px 11px;
   border-radius: 5px;
-  font-size: 0.84rem;
+  font-size: 0.81rem;
   font-weight: 600;
   white-space: nowrap;
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
@@ -1000,10 +1027,10 @@ button:focus-visible {
 
 .roster-portrait-box {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 112px;
+  height: 112px;
   flex-shrink: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   overflow: hidden;
   border: 1.5px solid var(--gold);
   background: #0d0b11;
@@ -1016,8 +1043,41 @@ button:focus-visible {
 .roster-portrait-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  padding: 4px;
   display: block;
+  filter: drop-shadow(0 0 10px rgba(251, 146, 60, 0.52));
+}
+
+.roster-card.black .roster-portrait-img {
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.6));
+}
+
+.roster-attr {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 900;
+  border: 1.5px solid #fde68a;
+}
+
+.roster-attr.red {
+  background: linear-gradient(135deg, #ea580c, #991b1b);
+  color: #fef9c3;
+}
+
+.roster-attr.black {
+  background: linear-gradient(135deg, #6d28d9, #0c4a6e);
+  color: #e0f2fe;
+  border-color: #c4b5fd;
 }
 
 .roster-seal {
@@ -1057,9 +1117,9 @@ button:focus-visible {
 
 .roster-card-head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .roster-hero-name {
@@ -1067,16 +1127,37 @@ button:focus-visible {
   font-size: 1.02rem;
   font-weight: 800;
   color: var(--gold-bright);
-}
-
-.roster-skill-text {
-  font-size: 0.74rem;
-  color: #fca5a5;
-  font-weight: 600;
   white-space: nowrap;
 }
 
-.roster-card.black .roster-skill-text {
+.roster-stars {
+  font-size: 0.68rem;
+  letter-spacing: 0.02em;
+  color: #facc15;
+  white-space: nowrap;
+  text-shadow: 0 0 6px rgba(250, 204, 21, 0.5);
+}
+
+.roster-duel-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(234, 179, 8, 0.22);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.duel-stat-atk {
+  color: #fca5a5;
+}
+
+.duel-stat-def {
   color: #7dd3fc;
 }
 
@@ -1137,6 +1218,29 @@ button:focus-visible {
   font-size: 0.78rem;
   color: #e9d5a8;
   line-height: 1.4;
+}
+
+/* Compact Desktop / Tablet Reflow (<= 1120px) */
+@media (max-width: 1120px) {
+  .pk-top-right {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .top-utility-icons {
+    justify-content: flex-end;
+  }
+
+  .icon-util-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .battle-speech-box {
+    bottom: 98px;
+    max-width: min(430px, calc(100vw - 32px));
+  }
 }
 
 /* =========================================================================
