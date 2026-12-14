@@ -312,21 +312,85 @@ export function applyMove(board: BoardGrid, move: Move): BoardGrid {
 export function isInCheck(board: BoardGrid, side: Side): boolean {
   const genPos = findGeneral(board, side);
   if (!genPos) return true;
-  if (areGeneralsFacing(board)) return true;
 
+  const { row, col } = genPos;
   const enemy = oppositeSide(side);
-  for (let r = 0; r < BOARD_ROWS; r++) {
-    for (let c = 0; c < BOARD_COLS; c++) {
+
+  // 1. Orthogonal rays: enemy Chariot, Flying General, and enemy Cannon behind 1 screen
+  const orthoDirs = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ];
+  for (const [dr, dc] of orthoDirs) {
+    let r = row + dr;
+    let c = col + dc;
+    let jumped = false;
+    while (r >= 0 && r < BOARD_ROWS && c >= 0 && c < BOARD_COLS) {
       const p = board[r][c];
-      if (!p || p.side !== enemy) continue;
-      const enemyMoves = getPseudoLegalMoves(board, r, c);
-      for (const m of enemyMoves) {
-        if (m.to.row === genPos.row && m.to.col === genPos.col) {
-          return true;
+      if (p) {
+        if (!jumped) {
+          if (p.side === enemy && (p.type === 'chariot' || p.type === 'general')) {
+            return true;
+          }
+          jumped = true;
+        } else {
+          if (p.side === enemy && p.type === 'cannon') {
+            return true;
+          }
+          break;
         }
       }
+      r += dr;
+      c += dc;
     }
   }
+
+  // 2. Enemy Horses via 4 diagonal horse-leg squares
+  const diagLegs = [
+    [-1, -1],
+    [-1, 1],
+    [1, -1],
+    [1, 1],
+  ];
+  for (const [dr, dc] of diagLegs) {
+    const legR = row + dr;
+    const legC = col + dc;
+    if (!isInsideBoard(legR, legC) || board[legR][legC] !== null) continue;
+
+    const h1R = row + dr * 2;
+    const h1C = col + dc;
+    if (isInsideBoard(h1R, h1C)) {
+      const p1 = board[h1R][h1C];
+      if (p1 && p1.side === enemy && p1.type === 'horse') return true;
+    }
+
+    const h2R = row + dr;
+    const h2C = col + dc * 2;
+    if (isInsideBoard(h2R, h2C)) {
+      const p2 = board[h2R][h2C];
+      if (p2 && p2.side === enemy && p2.type === 'horse') return true;
+    }
+  }
+
+  // 3. Enemy Soldiers (forward attack + sideways if enemy soldier has crossed the river)
+  const fwdR = row + (side === 'red' ? -1 : 1);
+  if (isInsideBoard(fwdR, col)) {
+    const p = board[fwdR][col];
+    if (p && p.side === enemy && p.type === 'soldier') return true;
+  }
+  if (hasCrossedRiver(row, enemy)) {
+    if (col - 1 >= 0) {
+      const p = board[row][col - 1];
+      if (p && p.side === enemy && p.type === 'soldier') return true;
+    }
+    if (col + 1 < BOARD_COLS) {
+      const p = board[row][col + 1];
+      if (p && p.side === enemy && p.type === 'soldier') return true;
+    }
+  }
+
   return false;
 }
 

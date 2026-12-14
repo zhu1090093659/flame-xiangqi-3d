@@ -27,7 +27,8 @@ import type {
   PieceType,
   Side,
 } from './game/types';
-import { chooseBestMove } from './game/xiangqiAI';
+import { aiClient } from './game/ai/client';
+import { computePositionHash, type PositionHashEntry } from './game/xiangqiAI';
 import {
   applyMove,
   cloneBoard,
@@ -49,6 +50,7 @@ interface HistorySnapshot {
   redCaptured: string[];
   blackCaptured: string[];
   latestBattle: BattleLogEntry | null;
+  positionHistory: PositionHashEntry[];
 }
 
 const INITIAL_OUTCOME: GameOutcome = { winner: null, reason: null };
@@ -70,6 +72,9 @@ export default function App() {
   const [playerSide, setPlayerSide] = useState<Side>('red');
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
   const [board, setBoard] = useState<BoardGrid>(() => createInitialBoard());
+  const [positionHistory, setPositionHistory] = useState<PositionHashEntry[]>(() => [
+    computePositionHash(board, 'red'),
+  ]);
   const [turn, setTurn] = useState<Side>('red');
   const [turnCount, setTurnCount] = useState(1);
   const [selected, setSelected] = useState<BoardPos | null>(null);
@@ -102,6 +107,7 @@ export default function App() {
   const battleSeqRef = useRef(1);
   const cutInTimerRef = useRef<number | null>(null);
   const aiTimerRef = useRef<number | null>(null);
+  const aiRequestSeqRef = useRef(0);
   const gameOverTimerRef = useRef<number | null>(null);
   const moveFlushTimerRef = useRef<number | null>(null);
 
@@ -121,6 +127,7 @@ export default function App() {
   const stateRef = useRef({
     phase,
     board,
+    positionHistory,
     turn,
     playerSide,
     difficulty,
@@ -137,6 +144,7 @@ export default function App() {
   stateRef.current = {
     phase,
     board,
+    positionHistory,
     turn,
     playerSide,
     difficulty,
@@ -326,6 +334,8 @@ export default function App() {
   }, []);
 
   const clearPendingTimers = useCallback(() => {
+    aiRequestSeqRef.current++;
+    aiClient.cancel();
     if (aiTimerRef.current !== null) {
       window.clearTimeout(aiTimerRef.current);
       aiTimerRef.current = null;
@@ -352,6 +362,7 @@ export default function App() {
       redCaptured: [...s.redCaptured],
       blackCaptured: [...s.blackCaptured],
       latestBattle: s.latestBattle,
+      positionHistory: [...s.positionHistory],
     };
 
     const nextBoard = applyMove(s.board, move);
@@ -359,6 +370,7 @@ export default function App() {
     const nextOutcome = getGameOutcome(nextBoard, nextTurn);
     const causesCheck = isInCheck(nextBoard, nextTurn);
     const isCheckmate = nextOutcome.winner !== null;
+    const nextPosHash = computePositionHash(nextBoard, nextTurn);
 
     // Track player step score & telemetry for leaderboard
     if (move.piece.side === s.playerSide) {
@@ -457,6 +469,7 @@ export default function App() {
 
     const finishMove = () => {
       setBoard(nextBoard);
+      setPositionHistory((prev) => [...prev.slice(-199), nextPosHash]);
       setTurn(nextTurn);
       setTurnCount((prev) => prev + 1);
       setLastMove({ from: move.from, to: move.to });
@@ -621,37 +634,78 @@ export default function App() {
     };
   }, [clearPendingTimers]);
 
-  // Trigger AI move automatically when it's AI's turn in 'playing'
+  // Cancel any in-flight AI search if we leave playing phase (pause, title, gameover)
   useEffect(() => {
-    if (phase !== 'playing' || isAnimating || outcome.winner) return;
-    if (turn === playerSide) return;
-
-    setIsAiThinking(true);
-    aiTimerRef.current = window.setTimeout(() => {
-      const current = stateRef.current;
-      if (current.phase !== 'playing' || current.isAnimating) {
-        setIsAiThinking(false);
-        return;
-      }
-      const best = chooseBestMove(current.board, current.turn, current.difficulty);
-      setIsAiThinking(false);
-      aiTimerRef.current = null;
-      if (best) {
-        executeMove(best);
-      }
-    }, 460);
-
-    return () => {
+    if (phase !== 'playing') {
+      aiRequestSeqRef.current++;
+      aiClient.cancel();
       if (aiTimerRef.current !== null) {
         window.clearTimeout(aiTimerRef.current);
         aiTimerRef.current = null;
       }
+      setIsAiThinking(false);
+    }
+  }, [phase]);
+
+  // Trigger AI move automatically in Web Worker when it's AI's turn in 'playing'
+  useEffect(() => {
+    if (phase !== 'playing' || isAnimating || outcome.winner) return;
+    if (turn === playerSide) return;
+
+    let cancelled = false;
+    const reqSeq = ++aiRequestSeqRef.current;
+    const startedAt = performance.now();
+    const current = stateRef.current;
+
+    setIsAiThinking(true);
+
+    void aiClient
+      .search({
+        board: current.board,
+        side: current.turn,
+        difficulty: current.difficulty,
+        historyHashes: current.positionHistory,
+        plyCount: Math.max(0, current.turnCount - 1),
+      })
+      .then((res) => {
+        if (cancelled || reqSeq !== aiRequestSeqRef.current) return;
+        const elapsed = performance.now() - startedAt;
+        const remaining = Math.max(0, 300 - elapsed);
+
+        const commit = () => {
+          if (cancelled || reqSeq !== aiRequestSeqRef.current) return;
+          aiTimerRef.current = null;
+          setIsAiThinking(false);
+          const latest = stateRef.current;
+          if (latest.phase !== 'playing' || latest.isAnimating) return;
+          if (res?.move) {
+            executeMove(res.move);
+          }
+        };
+
+        if (remaining > 16) {
+          aiTimerRef.current = window.setTimeout(commit, remaining);
+        } else {
+          commit();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      aiRequestSeqRef.current++;
+      aiClient.cancel();
+      if (aiTimerRef.current !== null) {
+        window.clearTimeout(aiTimerRef.current);
+        aiTimerRef.current = null;
+      }
+      setIsAiThinking(false);
     };
-  }, [phase, turn, playerSide, isAnimating, outcome.winner, executeMove]);
+  }, [phase, turn, playerSide, difficulty, isAnimating, outcome.winner, executeMove]);
 
   const startFreshGame = useCallback(
     (sideOverride?: Side) => {
       clearPendingTimers();
+      aiClient.reset();
       void flushHeartbeat(false);
       matchIdRef.current = createMatchId();
       matchSecondsRef.current = 0;
@@ -664,6 +718,7 @@ export default function App() {
       const freshBoard = createInitialBoard();
 
       setBoard(freshBoard);
+      setPositionHistory([computePositionHash(freshBoard, 'red')]);
       setTurn('red');
       setTurnCount(1);
       setSelected(null);
@@ -704,10 +759,26 @@ export default function App() {
   const handleAiMoveNow = useCallback(() => {
     const s = stateRef.current;
     if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
-    const best = chooseBestMove(s.board, s.turn, s.difficulty);
-    if (best) {
-      executeMove(best);
-    }
+    const reqSeq = ++aiRequestSeqRef.current;
+    setIsAiThinking(true);
+
+    void aiClient
+      .search({
+        board: s.board,
+        side: s.turn,
+        difficulty: s.difficulty,
+        historyHashes: s.positionHistory,
+        plyCount: Math.max(0, s.turnCount - 1),
+      })
+      .then((res) => {
+        if (reqSeq !== aiRequestSeqRef.current) return;
+        setIsAiThinking(false);
+        const latest = stateRef.current;
+        if (latest.phase !== 'playing' || latest.isAnimating) return;
+        if (res?.move) {
+          executeMove(res.move);
+        }
+      });
   }, [executeMove]);
 
   const handleUndo = useCallback(() => {
@@ -720,6 +791,7 @@ export default function App() {
     const snap = history[targetIndex];
     setHistory((prev) => prev.slice(0, targetIndex));
     setBoard(snap.board);
+    setPositionHistory(snap.positionHistory);
     setTurn(snap.turn);
     setTurnCount(snap.turnCount);
     setLastMove(snap.lastMove);
