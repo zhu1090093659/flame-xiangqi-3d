@@ -19,9 +19,10 @@ import type {
   LeaderboardSort,
   PlayerProfile,
 } from '../game/communityTypes';
+import { APP_VERSION, RELEASE_NOTES, type ReleaseChangeKind } from '../game/changelog';
 import { formatPlayDuration, formatRelativeTime } from '../game/scoreRules';
 
-export type CommunityTab = 'leaderboard' | 'feedback';
+export type CommunityTab = 'leaderboard' | 'feedback' | 'changelog';
 
 interface CommunityModalProps {
   open: boolean;
@@ -31,8 +32,17 @@ interface CommunityModalProps {
   myRank: number | null;
   gameContext: FeedbackContext;
   onPlayerUpdated: (player: PlayerProfile, rank: number | null) => void;
+  onChangelogSeen?: () => void;
   onClose: () => void;
 }
+
+const CHANGE_KIND_LABELS: Record<ReleaseChangeKind, string> = {
+  feature: '新增',
+  improve: '优化',
+  fix: '修复',
+};
+
+const TAB_ORDER: readonly CommunityTab[] = ['leaderboard', 'feedback', 'changelog'];
 
 const CATEGORY_LABELS: Record<FeedbackCategory, string> = {
   chat: '交流留言',
@@ -60,6 +70,7 @@ export function CommunityModal({
   myRank,
   gameContext,
   onPlayerUpdated,
+  onChangelogSeen,
   onClose,
 }: CommunityModalProps) {
   const idPrefix = useId();
@@ -208,10 +219,12 @@ export function CommunityModal({
     if (!open) return;
     if (activeTab === 'leaderboard') {
       void loadLeaderboard();
-    } else {
+    } else if (activeTab === 'feedback') {
       void loadFeedback();
+    } else if (activeTab === 'changelog') {
+      onChangelogSeen?.();
     }
-  }, [open, activeTab, refreshNonce, loadLeaderboard, loadFeedback]);
+  }, [open, activeTab, refreshNonce, loadLeaderboard, loadFeedback, onChangelogSeen]);
 
   const startRename = () => {
     setNameDraft(player?.nickname ?? '');
@@ -356,7 +369,9 @@ export function CommunityModal({
   const handleTabKeyDown = (e: React.KeyboardEvent, tab: CommunityTab) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      const next: CommunityTab = tab === 'leaderboard' ? 'feedback' : 'leaderboard';
+      const idx = TAB_ORDER.indexOf(tab);
+      const step = e.key === 'ArrowRight' ? 1 : -1;
+      const next = TAB_ORDER[(idx + step + TAB_ORDER.length) % TAB_ORDER.length];
       setActiveTab(next);
       document.getElementById(`${idPrefix}-tab-${next}`)?.focus();
     }
@@ -365,6 +380,7 @@ export function CommunityModal({
   const titleId = `${idPrefix}-title`;
   const leaderboardTabId = `${idPrefix}-tab-leaderboard`;
   const feedbackTabId = `${idPrefix}-tab-feedback`;
+  const changelogTabId = `${idPrefix}-tab-changelog`;
   const tableCaptionId = `${idPrefix}-board-caption`;
   const renameInputId = `${idPrefix}-rename`;
   const contentInputId = `${idPrefix}-content`;
@@ -426,6 +442,19 @@ export function CommunityModal({
                 onKeyDown={(e) => handleTabKeyDown(e, 'feedback')}
               >
                 留言与建议
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id={changelogTabId}
+                className="community-tab"
+                aria-selected={activeTab === 'changelog'}
+                tabIndex={activeTab === 'changelog' ? 0 : -1}
+                onClick={() => setActiveTab('changelog')}
+                onKeyDown={(e) => handleTabKeyDown(e, 'changelog')}
+                data-testid="tab-changelog"
+              >
+                更新说明
               </button>
             </div>
 
@@ -492,8 +521,9 @@ export function CommunityModal({
           </div>
         )}
 
-        {/* Current guest profile strip */}
-        <section className="my-profile-strip" aria-label="我的游客档案">
+        {/* Current guest profile strip (hidden on changelog view for clean reading) */}
+        {activeTab !== 'changelog' && (
+          <section className="my-profile-strip" aria-label="我的游客档案">
           {editingName ? (
             <form className="rename-form" onSubmit={handleRenameSubmit}>
               <label htmlFor={renameInputId} className="inline-label">
@@ -574,6 +604,7 @@ export function CommunityModal({
             </div>
           )}
         </section>
+        )}
 
         {/* Leaderboard Panel */}
         <div
@@ -950,6 +981,7 @@ export function CommunityModal({
                             {typeof post.context.turnCount === 'number' && post.context.turnCount > 0
                               ? ` · 第${post.context.turnCount}回合`
                               : ''}
+                            {post.context.appVersion ? ` · v${post.context.appVersion}` : ''}
                           </span>
                           <div className="feedback-admin-actions">
                             <button
@@ -1023,6 +1055,73 @@ export function CommunityModal({
                     </article>
                   ))
                 )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Changelog Panel */}
+        <div
+          role="tabpanel"
+          aria-labelledby={changelogTabId}
+          hidden={activeTab !== 'changelog'}
+          className="community-panel"
+        >
+          {activeTab === 'changelog' && (
+            <div className="community-panel-inner changelog-layout" data-testid="changelog-panel">
+              <div className="changelog-list">
+                {RELEASE_NOTES.map((entry, idx) => {
+                  const isLatest = idx === 0 && entry.version === APP_VERSION;
+                  return (
+                    <article
+                      key={entry.version}
+                      className={`changelog-card ${isLatest ? 'is-latest' : ''}`}
+                    >
+                      <header className="changelog-card-head">
+                        <div className="changelog-version-group">
+                          <span className="changelog-version-tag">v{entry.version}</span>
+                          {isLatest && <span className="changelog-latest-pill">当前版本</span>}
+                        </div>
+                        <time className="changelog-date" dateTime={entry.date}>
+                          {entry.date}
+                        </time>
+                      </header>
+
+                      <h2 className="changelog-headline">{entry.headline}</h2>
+                      <p className="changelog-summary">{entry.summary}</p>
+
+                      <ul className="changelog-items">
+                        {entry.changes.map((item) => (
+                          <li key={item.title} className="changelog-item">
+                            <span className={`change-kind-tag ${item.kind}`}>
+                              {CHANGE_KIND_LABELS[item.kind]}
+                            </span>
+                            <div className="change-item-body">
+                              <div className="change-item-title-row">
+                                <strong className="change-item-title">{item.title}</strong>
+                                {item.credit && (
+                                  <span className="change-credit">采纳建议：{item.credit}</span>
+                                )}
+                              </div>
+                              <p className="change-item-detail">{item.detail}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="changelog-footer-cta">
+                <span>有新的优化想法或发现问题，欢迎随时留言反馈。</span>
+                <button
+                  type="button"
+                  className="btn-submit-gold"
+                  onClick={() => setActiveTab('feedback')}
+                >
+                  前往留言与建议
+                </button>
               </div>
             </div>
           )}

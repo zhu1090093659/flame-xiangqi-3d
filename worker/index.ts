@@ -961,6 +961,7 @@ async function handleCreateFeedback(request: Request, env: WorkerEnv): Promise<R
       rawCtx.phase === 'gameover'
         ? rawCtx.phase
         : undefined,
+    appVersion: sanitizeText(rawCtx.appVersion, 20, false) || undefined,
   };
 
   const insertRes = await env.DB.prepare(

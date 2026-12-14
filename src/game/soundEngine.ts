@@ -65,6 +65,74 @@ function createNoiseBuffer(ctx: AudioContext, duration = 2.0): AudioBuffer {
  *  - Piece-specific multi-layered combat impacts, hologram shatters, dragon roars,
  *    cannon detonations, blade slashes, cut-in swooshes, and war-gong stabs.
  */
+export const AUDIO_SETTINGS_STORAGE_KEY = 'flame_xiangqi_audio_settings_v1';
+
+export interface AudioSettings {
+  muted: boolean;
+  bgmEnabled: boolean;
+  voiceEnabled: boolean;
+  masterVolume: number;
+  bgmVolume: number;
+  sfxVolume: number;
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  muted: false,
+  bgmEnabled: true,
+  voiceEnabled: false,
+  masterVolume: 0.85,
+  bgmVolume: 0.75,
+  sfxVolume: 0.85,
+};
+
+export function clampVolume(value: number, fallback = 0.85): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+}
+
+export function loadSavedAudioSettings(): AudioSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_AUDIO_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<AudioSettings>;
+    return {
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_AUDIO_SETTINGS.muted,
+      bgmEnabled:
+        typeof parsed.bgmEnabled === 'boolean'
+          ? parsed.bgmEnabled
+          : DEFAULT_AUDIO_SETTINGS.bgmEnabled,
+      voiceEnabled:
+        typeof parsed.voiceEnabled === 'boolean'
+          ? parsed.voiceEnabled
+          : DEFAULT_AUDIO_SETTINGS.voiceEnabled,
+      masterVolume: clampVolume(
+        parsed.masterVolume ?? DEFAULT_AUDIO_SETTINGS.masterVolume,
+        DEFAULT_AUDIO_SETTINGS.masterVolume,
+      ),
+      bgmVolume: clampVolume(
+        parsed.bgmVolume ?? DEFAULT_AUDIO_SETTINGS.bgmVolume,
+        DEFAULT_AUDIO_SETTINGS.bgmVolume,
+      ),
+      sfxVolume: clampVolume(
+        parsed.sfxVolume ?? DEFAULT_AUDIO_SETTINGS.sfxVolume,
+        DEFAULT_AUDIO_SETTINGS.sfxVolume,
+      ),
+    };
+  } catch {
+    return { ...DEFAULT_AUDIO_SETTINGS };
+  }
+}
+
+export function saveAudioSettings(settings: AudioSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
 class XiangqiSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -79,10 +147,58 @@ class XiangqiSoundEngine {
   private crunchCurve: Float32Array<ArrayBuffer> | null = null;
 
   private bgm = new DuelBgmEngine();
-  private muted = false;
-  private bgmEnabled = true;
-  private voiceEnabled = false;
+  private muted = DEFAULT_AUDIO_SETTINGS.muted;
+  private bgmEnabled = DEFAULT_AUDIO_SETTINGS.bgmEnabled;
+  private voiceEnabled = DEFAULT_AUDIO_SETTINGS.voiceEnabled;
+  private masterVolume = DEFAULT_AUDIO_SETTINGS.masterVolume;
+  private bgmVolume = DEFAULT_AUDIO_SETTINGS.bgmVolume;
+  private sfxVolume = DEFAULT_AUDIO_SETTINGS.sfxVolume;
   private pendingMood: BgmMood = 'title';
+
+  constructor() {
+    const saved = loadSavedAudioSettings();
+    this.muted = saved.muted;
+    this.bgmEnabled = saved.bgmEnabled;
+    this.voiceEnabled = saved.voiceEnabled;
+    this.masterVolume = saved.masterVolume;
+    this.bgmVolume = saved.bgmVolume;
+    this.sfxVolume = saved.sfxVolume;
+  }
+
+  private persistSettings() {
+    saveAudioSettings(this.getSettings());
+  }
+
+  public getSettings(): AudioSettings {
+    return {
+      muted: this.muted,
+      bgmEnabled: this.bgmEnabled,
+      voiceEnabled: this.voiceEnabled,
+      masterVolume: this.masterVolume,
+      bgmVolume: this.bgmVolume,
+      sfxVolume: this.sfxVolume,
+    };
+  }
+
+  private getEffectiveMasterGain(): number {
+    return this.muted ? 0 : this.masterVolume * 0.92;
+  }
+
+  private getEffectiveBgmGain(): number {
+    return this.bgmEnabled ? this.bgmVolume * 0.72 : 0;
+  }
+
+  private getEffectiveBgmReverbGain(): number {
+    return this.bgmEnabled ? this.bgmVolume * 0.32 : 0;
+  }
+
+  private getEffectiveSfxGain(): number {
+    return this.sfxVolume;
+  }
+
+  private getEffectiveSfxReverbGain(): number {
+    return this.sfxVolume * 0.36;
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -111,7 +227,7 @@ class XiangqiSoundEngine {
       softClip.curve = makeSoftClipCurve();
 
       const masterGain = ctx.createGain();
-      masterGain.gain.value = this.muted ? 0 : 0.92;
+      masterGain.gain.value = this.getEffectiveMasterGain();
       this.masterGain = masterGain;
 
       // Stereo arena hall reverb
@@ -119,21 +235,21 @@ class XiangqiSoundEngine {
       convolver.buffer = createArenaReverbIR(ctx, 1.65);
 
       const sfxReverbSend = ctx.createGain();
-      sfxReverbSend.gain.value = 0.36;
+      sfxReverbSend.gain.value = this.getEffectiveSfxReverbGain();
       sfxReverbSend.connect(convolver);
       this.sfxReverbSend = sfxReverbSend;
 
       const bgmReverbSend = ctx.createGain();
-      bgmReverbSend.gain.value = 0.24;
+      bgmReverbSend.gain.value = this.getEffectiveBgmReverbGain();
       bgmReverbSend.connect(convolver);
       this.bgmReverbSend = bgmReverbSend;
 
       const sfxBus = ctx.createGain();
-      sfxBus.gain.value = 1.0;
+      sfxBus.gain.value = this.getEffectiveSfxGain();
       this.sfxBus = sfxBus;
 
       const bgmBus = ctx.createGain();
-      bgmBus.gain.value = this.bgmEnabled ? 0.54 : 0;
+      bgmBus.gain.value = this.getEffectiveBgmGain();
       this.bgmBus = bgmBus;
 
       const bgmDuckGain = ctx.createGain();
@@ -157,13 +273,13 @@ class XiangqiSoundEngine {
         driveCurve: this.driveCurve,
       });
       this.bgm.setMood(this.pendingMood);
-      this.bgm.setEnabled(this.bgmEnabled && !this.muted);
+      this.bgm.setEnabled(this.bgmEnabled && !this.muted && this.bgmVolume > 0 && this.masterVolume > 0);
     }
 
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    if (this.bgmEnabled && !this.muted) {
+    if (this.bgmEnabled && !this.muted && this.bgmVolume > 0 && this.masterVolume > 0) {
       this.bgm.start();
     }
     return this.ctx;
@@ -177,7 +293,7 @@ class XiangqiSoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     this.bgm.setMood(this.pendingMood);
-    if (this.bgmEnabled && !this.muted) {
+    if (this.bgmEnabled && !this.muted && this.bgmVolume > 0 && this.masterVolume > 0) {
       this.bgm.start();
     }
   }
@@ -185,23 +301,95 @@ class XiangqiSoundEngine {
   public setBgmMood(mood: BgmMood) {
     this.pendingMood = mood;
     this.bgm.setMood(mood);
-    if (this.ctx && this.bgmEnabled && !this.muted) {
+    if (this.ctx && this.bgmEnabled && !this.muted && this.bgmVolume > 0 && this.masterVolume > 0) {
+      this.bgm.start();
+    }
+  }
+
+  private syncBgmPlaybackState() {
+    const shouldPlay =
+      this.bgmEnabled && !this.muted && this.bgmVolume > 0 && this.masterVolume > 0;
+    this.bgm.setEnabled(shouldPlay);
+    if (shouldPlay && this.ctx) {
       this.bgm.start();
     }
   }
 
   public setBgmEnabled(enabled: boolean) {
     this.bgmEnabled = enabled;
-    if (this.bgmBus && this.ctx) {
+    if (this.ctx) {
       const now = this.ctx.currentTime;
-      this.bgmBus.gain.cancelScheduledValues(now);
-      this.bgmBus.gain.setTargetAtTime(enabled ? 0.54 : 0, now, 0.06);
+      if (this.bgmBus) {
+        this.bgmBus.gain.cancelScheduledValues(now);
+        this.bgmBus.gain.setTargetAtTime(this.getEffectiveBgmGain(), now, 0.06);
+      }
+      if (this.bgmReverbSend) {
+        this.bgmReverbSend.gain.cancelScheduledValues(now);
+        this.bgmReverbSend.gain.setTargetAtTime(this.getEffectiveBgmReverbGain(), now, 0.06);
+      }
     }
-    this.bgm.setEnabled(enabled && !this.muted);
+    this.syncBgmPlaybackState();
+    this.persistSettings();
   }
 
   public isBgmEnabled(): boolean {
     return this.bgmEnabled;
+  }
+
+  public setMasterVolume(volume: number) {
+    this.masterVolume = clampVolume(volume, DEFAULT_AUDIO_SETTINGS.masterVolume);
+    if (this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getEffectiveMasterGain(), now, 0.03);
+    }
+    this.syncBgmPlaybackState();
+    this.persistSettings();
+  }
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  public setBgmVolume(volume: number) {
+    this.bgmVolume = clampVolume(volume, DEFAULT_AUDIO_SETTINGS.bgmVolume);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.bgmBus) {
+        this.bgmBus.gain.cancelScheduledValues(now);
+        this.bgmBus.gain.setTargetAtTime(this.getEffectiveBgmGain(), now, 0.04);
+      }
+      if (this.bgmReverbSend) {
+        this.bgmReverbSend.gain.cancelScheduledValues(now);
+        this.bgmReverbSend.gain.setTargetAtTime(this.getEffectiveBgmReverbGain(), now, 0.04);
+      }
+    }
+    this.syncBgmPlaybackState();
+    this.persistSettings();
+  }
+
+  public getBgmVolume(): number {
+    return this.bgmVolume;
+  }
+
+  public setSfxVolume(volume: number) {
+    this.sfxVolume = clampVolume(volume, DEFAULT_AUDIO_SETTINGS.sfxVolume);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.sfxBus) {
+        this.sfxBus.gain.cancelScheduledValues(now);
+        this.sfxBus.gain.setTargetAtTime(this.getEffectiveSfxGain(), now, 0.03);
+      }
+      if (this.sfxReverbSend) {
+        this.sfxReverbSend.gain.cancelScheduledValues(now);
+        this.sfxReverbSend.gain.setTargetAtTime(this.getEffectiveSfxReverbGain(), now, 0.03);
+      }
+    }
+    this.persistSettings();
+  }
+
+  public getSfxVolume(): number {
+    return this.sfxVolume;
   }
 
   public setMuted(m: boolean) {
@@ -209,9 +397,9 @@ class XiangqiSoundEngine {
     if (this.masterGain && this.ctx) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.92, now, 0.03);
+      this.masterGain.gain.setTargetAtTime(this.getEffectiveMasterGain(), now, 0.03);
     }
-    this.bgm.setEnabled(this.bgmEnabled && !m);
+    this.syncBgmPlaybackState();
     if (m && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -219,6 +407,7 @@ class XiangqiSoundEngine {
         // Ignore speech cancellation errors
       }
     }
+    this.persistSettings();
   }
 
   public isMuted(): boolean {
@@ -234,10 +423,21 @@ class XiangqiSoundEngine {
         // Ignore
       }
     }
+    this.persistSettings();
   }
 
   public isVoiceEnabled(): boolean {
     return this.voiceEnabled;
+  }
+
+  public resetSettings(): AudioSettings {
+    this.setMuted(DEFAULT_AUDIO_SETTINGS.muted);
+    this.setBgmEnabled(DEFAULT_AUDIO_SETTINGS.bgmEnabled);
+    this.setVoiceEnabled(DEFAULT_AUDIO_SETTINGS.voiceEnabled);
+    this.setMasterVolume(DEFAULT_AUDIO_SETTINGS.masterVolume);
+    this.setBgmVolume(DEFAULT_AUDIO_SETTINGS.bgmVolume);
+    this.setSfxVolume(DEFAULT_AUDIO_SETTINGS.sfxVolume);
+    return this.getSettings();
   }
 
   private duckBgm(depth = 0.45, holdSec = 0.24, releaseSec = 0.32) {
@@ -896,7 +1096,7 @@ class XiangqiSoundEngine {
   }
 
   public speakBattleLine(text: string, side: Side) {
-    if (this.muted || !this.voiceEnabled) return;
+    if (this.muted || !this.voiceEnabled || this.masterVolume <= 0) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
@@ -904,7 +1104,7 @@ class XiangqiSoundEngine {
       utter.lang = 'zh-CN';
       utter.rate = 1.15;
       utter.pitch = side === 'red' ? 1.04 : 0.86;
-      utter.volume = 0.85;
+      utter.volume = Math.min(1, Math.max(0.05, this.masterVolume * 0.95));
       window.speechSynthesis.speak(utter);
     } catch {
       // Ignore unavailable TTS environments

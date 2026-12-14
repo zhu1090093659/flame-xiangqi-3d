@@ -1,6 +1,7 @@
 {
-  "name": "Remix Wizard Chess 3D",
-  "description": "Interactive 3D Gothic Cathedral Wizard Chess with sculpted stone pieces, cinematic melee captures, stone shatter physics, and single-player AI.",
+  "name": "怪兽象棋 3D",
+  "version": "0.1.1",
+  "description": "3D 立体影像怪兽风格中国象棋决斗：十四大专属决斗怪兽全息投影、3D 拖拽与点击双模行棋、高速象棋 AI 引擎与在线决斗榜。",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

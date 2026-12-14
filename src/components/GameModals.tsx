@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { APP_VERSION } from '../game/changelog';
 import { formatPlayDuration } from '../game/scoreRules';
 import type { ArmyForce, GameOutcome, GamePhase, Side } from '../game/types';
 import {
@@ -6,6 +7,7 @@ import {
   MAX_MONSTER_OPACITY,
   MIN_MONSTER_OPACITY,
 } from '../scene/boardInteraction';
+import type { CommunityTab } from './CommunityModal';
 
 export interface MatchSummary {
   score: number;
@@ -27,7 +29,7 @@ interface GameModalsProps {
   onResume: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
-  onOpenCommunity: (tab: 'leaderboard' | 'feedback') => void;
+  onOpenCommunity: (tab: CommunityTab) => void;
 }
 
 export function GameModals({
@@ -106,6 +108,15 @@ export function GameModals({
               返回主界面
             </button>
           </div>
+
+          <button
+            type="button"
+            className="modal-version-link"
+            onClick={() => onOpenCommunity('changelog')}
+            data-testid="pause-changelog-btn"
+          >
+            当前版本 v{APP_VERSION} · 查看更新说明
+          </button>
         </div>
       </div>
     );

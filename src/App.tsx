@@ -4,8 +4,10 @@ import { CommunityModal, type CommunityTab } from './components/CommunityModal';
 import { GameModals, type MatchSummary } from './components/GameModals';
 import { HeroRosterModal } from './components/HeroRosterModal';
 import { PKCutIn } from './components/PKCutIn';
+import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { generateBattleCallout } from './game/battleLines';
+import { APP_VERSION, hasUnreadChangelog, markChangelogSeen } from './game/changelog';
 import {
   initGuestSession,
   reportMatchFinish,
@@ -14,7 +16,7 @@ import {
 import type { PlayerProfile } from './game/communityTypes';
 import { getPieceChar } from './game/pieceArt';
 import { computeMatchFinishBonus, computeStepScore } from './game/scoreRules';
-import { soundEngine } from './game/soundEngine';
+import { type AudioSettings, soundEngine } from './game/soundEngine';
 import type {
   BattleLogEntry,
   BoardGrid,
@@ -43,6 +45,7 @@ import {
 import {
   clampMonsterOpacity,
   cycleMonsterOpacity,
+  DEFAULT_MONSTER_OPACITY,
   loadSavedMonsterOpacity,
   saveMonsterOpacity,
 } from './scene/boardInteraction';
@@ -98,16 +101,18 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('player');
   const [uiCollapsed, setUiCollapsed] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [communityOpen, setCommunityOpen] = useState(false);
   const [communityTab, setCommunityTab] = useState<CommunityTab>('leaderboard');
   const [communityRefreshNonce, setCommunityRefreshNonce] = useState(0);
   const [player, setPlayer] = useState<PlayerProfile | null>(null);
   const [myRank, setMyRank] = useState<number | null>(null);
   const [lastMatchSummary, setLastMatchSummary] = useState<MatchSummary | null>(null);
-  const [muted, setMuted] = useState(false);
-  const [bgmEnabled, setBgmEnabled] = useState(true);
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() =>
+    soundEngine.getSettings(),
+  );
   const [monsterOpacity, setMonsterOpacity] = useState<number>(() => loadSavedMonsterOpacity());
+  const [unreadChangelog, setUnreadChangelog] = useState<boolean>(() => hasUnreadChangelog());
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<XiangqiSceneController | null>(null);
@@ -313,18 +318,34 @@ export default function App() {
     setMyRank(nextRank);
   }, []);
 
+  const handleChangelogSeen = useCallback(() => {
+    markChangelogSeen();
+    setUnreadChangelog(false);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setRosterOpen(false);
+    setCommunityOpen(false);
+    setSettingsOpen(true);
+    sceneRef.current?.cancelDrag(false);
+  }, []);
+
   const handleOpenCommunity = useCallback(
     (tab: CommunityTab = 'leaderboard') => {
       setRosterOpen(false);
+      setSettingsOpen(false);
       setCommunityTab(tab);
       setCommunityOpen(true);
+      if (tab === 'changelog') {
+        handleChangelogSeen();
+      }
       void flushHeartbeat(false).then((flushed) => {
         if (flushed) {
           setCommunityRefreshNonce((prev) => prev + 1);
         }
       });
     },
-    [flushHeartbeat],
+    [flushHeartbeat, handleChangelogSeen],
   );
 
   // Unlock Web Audio + start BGM smoothly on first user interaction anywhere
@@ -808,6 +829,7 @@ export default function App() {
       setIsAiThinking(false);
       setIsAnimating(false);
       setRosterOpen(false);
+      setSettingsOpen(false);
       setCommunityOpen(false);
       setPhase('playing');
 
@@ -898,30 +920,53 @@ export default function App() {
   }, [clearPendingTimers]);
 
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      soundEngine.setMuted(next);
-      return next;
+    setAudioSettings((prev) => {
+      const nextMuted = !prev.muted;
+      soundEngine.setMuted(nextMuted);
+      return soundEngine.getSettings();
     });
   }, []);
 
   const handleToggleBgm = useCallback(() => {
-    setBgmEnabled((prev) => {
-      const next = !prev;
-      soundEngine.setBgmEnabled(next);
-      if (next && !soundEngine.isMuted()) {
+    setAudioSettings((prev) => {
+      const nextBgm = !prev.bgmEnabled;
+      soundEngine.setBgmEnabled(nextBgm);
+      if (nextBgm && !soundEngine.isMuted()) {
         soundEngine.unlockAndStartBgm(stateRef.current.phase === 'title' ? 'title' : 'battle');
       }
-      return next;
+      return soundEngine.getSettings();
     });
   }, []);
 
   const handleToggleVoice = useCallback(() => {
-    setVoiceEnabled((prev) => {
-      const next = !prev;
-      soundEngine.setVoiceEnabled(next);
-      return next;
+    setAudioSettings((prev) => {
+      soundEngine.setVoiceEnabled(!prev.voiceEnabled);
+      return soundEngine.getSettings();
     });
+  }, []);
+
+  const handleMasterVolumeChange = useCallback((value: number) => {
+    soundEngine.setMasterVolume(value);
+    if (value > 0 && soundEngine.isMuted()) {
+      soundEngine.setMuted(false);
+    }
+    setAudioSettings(soundEngine.getSettings());
+  }, []);
+
+  const handleBgmVolumeChange = useCallback((value: number) => {
+    soundEngine.setBgmVolume(value);
+    if (value > 0 && !soundEngine.isBgmEnabled()) {
+      soundEngine.setBgmEnabled(true);
+    }
+    if (value > 0 && !soundEngine.isMuted()) {
+      soundEngine.unlockAndStartBgm(stateRef.current.phase === 'title' ? 'title' : 'battle');
+    }
+    setAudioSettings(soundEngine.getSettings());
+  }, []);
+
+  const handleSfxVolumeChange = useCallback((value: number) => {
+    soundEngine.setSfxVolume(value);
+    setAudioSettings(soundEngine.getSettings());
   }, []);
 
   const handleMonsterOpacityChange = useCallback((next: number) => {
@@ -932,6 +977,12 @@ export default function App() {
     setMonsterOpacity((prev) => cycleMonsterOpacity(prev));
   }, []);
 
+  const handleResetSettings = useCallback(() => {
+    const nextAudio = soundEngine.resetSettings();
+    setAudioSettings(nextAudio);
+    setMonsterOpacity(DEFAULT_MONSTER_OPACITY);
+  }, []);
+
   // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Hide HUD H, Opacity T, Mute M, BGM B, Camera 1-4)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -940,6 +991,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (
         communityOpen ||
+        settingsOpen ||
         (target &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
@@ -998,6 +1050,7 @@ export default function App() {
   }, [
     phase,
     rosterOpen,
+    settingsOpen,
     communityOpen,
     startFreshGame,
     handleToggleMute,
@@ -1020,6 +1073,7 @@ export default function App() {
           difficulty={difficulty}
           player={player}
           myRank={myRank}
+          hasUnreadChangelog={unreadChangelog}
           onSelectSide={(s) => {
             setPlayerSide(s);
             sceneRef.current?.setPlayerSide(s);
@@ -1028,6 +1082,8 @@ export default function App() {
           onStart={() => startFreshGame()}
           onOpenRoster={() => setRosterOpen(true)}
           onOpenCommunity={() => handleOpenCommunity('leaderboard')}
+          onOpenChangelog={() => handleOpenCommunity('changelog')}
+          onOpenSettings={handleOpenSettings}
         />
       )}
 
@@ -1044,9 +1100,9 @@ export default function App() {
           cameraPreset={cameraPreset}
           monsterOpacity={monsterOpacity}
           uiCollapsed={uiCollapsed}
-          muted={muted}
-          bgmEnabled={bgmEnabled}
-          voiceEnabled={voiceEnabled}
+          muted={audioSettings.muted}
+          bgmEnabled={audioSettings.bgmEnabled}
+          voiceEnabled={audioSettings.voiceEnabled}
           canUndo={history.length > 0}
           redCapturedChars={redCaptured}
           blackCapturedChars={blackCaptured}
@@ -1057,6 +1113,7 @@ export default function App() {
           onNewGame={() => startFreshGame()}
           onOpenRoster={() => setRosterOpen(true)}
           onOpenCommunity={() => handleOpenCommunity('leaderboard')}
+          onOpenSettings={handleOpenSettings}
           onToggleCollapse={() => setUiCollapsed((prev) => !prev)}
           onToggleMute={handleToggleMute}
           onToggleBgm={handleToggleBgm}
@@ -1086,6 +1143,25 @@ export default function App() {
 
       <HeroRosterModal open={rosterOpen} onClose={() => setRosterOpen(false)} />
 
+      <SettingsModal
+        open={settingsOpen}
+        player={player}
+        myRank={myRank}
+        audioSettings={audioSettings}
+        monsterOpacity={monsterOpacity}
+        onPlayerUpdated={handlePlayerUpdated}
+        onToggleMute={handleToggleMute}
+        onToggleBgm={handleToggleBgm}
+        onToggleVoice={handleToggleVoice}
+        onMasterVolumeChange={handleMasterVolumeChange}
+        onBgmVolumeChange={handleBgmVolumeChange}
+        onSfxVolumeChange={handleSfxVolumeChange}
+        onMonsterOpacityChange={handleMonsterOpacityChange}
+        onResetDefaults={handleResetSettings}
+        onOpenCommunity={handleOpenCommunity}
+        onClose={() => setSettingsOpen(false)}
+      />
+
       <CommunityModal
         open={communityOpen}
         initialTab={communityTab}
@@ -1097,8 +1173,10 @@ export default function App() {
           side: playerSide,
           turnCount: phase === 'title' ? 0 : turnCount,
           phase,
+          appVersion: APP_VERSION,
         }}
         onPlayerUpdated={handlePlayerUpdated}
+        onChangelogSeen={handleChangelogSeen}
         onClose={() => setCommunityOpen(false)}
       />
     </main>

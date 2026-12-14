@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../game/changelog';
 import type { PlayerProfile } from '../game/communityTypes';
 import type { Difficulty, Side } from '../game/types';
 
@@ -6,11 +7,14 @@ interface TitleScreenProps {
   difficulty: Difficulty;
   player: PlayerProfile | null;
   myRank: number | null;
+  hasUnreadChangelog: boolean;
   onSelectSide: (side: Side) => void;
   onSelectDifficulty: (difficulty: Difficulty) => void;
   onStart: () => void;
   onOpenRoster: () => void;
   onOpenCommunity: () => void;
+  onOpenChangelog: () => void;
+  onOpenSettings: () => void;
 }
 
 export function TitleScreen({
@@ -18,17 +22,31 @@ export function TitleScreen({
   difficulty,
   player,
   myRank,
+  hasUnreadChangelog,
   onSelectSide,
   onSelectDifficulty,
   onStart,
   onOpenRoster,
   onOpenCommunity,
+  onOpenChangelog,
+  onOpenSettings,
 }: TitleScreenProps) {
   return (
     <div className="title-overlay" role="region" aria-label="游戏主界面">
       <div className="title-scrim" aria-hidden="true" />
 
       <div className="title-top-row">
+        <button
+          type="button"
+          className={`version-pill ${hasUnreadChangelog ? 'has-unread' : ''}`}
+          onClick={onOpenChangelog}
+          data-testid="version-changelog-btn"
+        >
+          <span className="version-pill-tag">v{APP_VERSION}</span>
+          <span className="version-pill-text">更新说明</span>
+          {hasUnreadChangelog && <span className="version-unread-dot" aria-label="有未读更新" />}
+        </button>
+
         <button
           type="button"
           className="guest-pill"
@@ -41,6 +59,28 @@ export function TitleScreen({
               {myRank ? `#${myRank}` : '待登榜'} · {player.totalScore.toLocaleString()}分
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          className="settings-pill"
+          onClick={onOpenSettings}
+          aria-label="打开游戏设置"
+          data-testid="title-settings-btn"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>设置</span>
         </button>
       </div>
 

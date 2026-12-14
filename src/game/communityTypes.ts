@@ -56,6 +56,7 @@ export interface FeedbackContext {
   side?: Side;
   turnCount?: number;
   phase?: GamePhase;
+  appVersion?: string;
 }
 
 export interface FeedbackPost {
