@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
-  "include": ["src", "vite.config.ts", "cloudflare.config.ts"]
+  "include": ["src", "worker", ".cloudflare/types", "vite.config.ts", "cloudflare.config.ts"]
 }

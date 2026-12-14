@@ -1,4 +1,11 @@
+import { formatPlayDuration } from '../game/scoreRules';
 import type { ArmyForce, GameOutcome, GamePhase, Side } from '../game/types';
+
+export interface MatchSummary {
+  score: number;
+  bonus: number;
+  durationSeconds: number;
+}
 
 interface GameModalsProps {
   phase: GamePhase;
@@ -7,9 +14,12 @@ interface GameModalsProps {
   turnCount: number;
   capturedTotal: number;
   armyForce: ArmyForce;
+  matchSummary: MatchSummary | null;
+  myRank: number | null;
   onResume: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
+  onOpenCommunity: (tab: 'leaderboard' | 'feedback') => void;
 }
 
 export function GameModals({
@@ -19,9 +29,12 @@ export function GameModals({
   turnCount,
   capturedTotal,
   armyForce,
+  matchSummary,
+  myRank,
   onResume,
   onRestart,
   onReturnTitle,
+  onOpenCommunity,
 }: GameModalsProps) {
   if (phase === 'paused') {
     return (
@@ -85,19 +98,28 @@ export function GameModals({
 
           <div className="modal-stats-row">
             <div className="modal-stat-cell">
-              <span className="modal-stat-kicker">鏖战回合</span>
-              <span className="modal-stat-val">{turnCount}</span>
-            </div>
-            <div className="modal-stat-cell">
-              <span className="modal-stat-kicker">破坏怪兽</span>
-              <span className="modal-stat-val">{capturedTotal}</span>
-            </div>
-            <div className="modal-stat-cell">
-              <span className="modal-stat-kicker">胜方 LP</span>
-              <span className={`modal-stat-val ${outcome.winner}`}>
-                {outcome.winner === 'red' ? armyForce.red : armyForce.black}
+              <span className="modal-stat-kicker">本局得分</span>
+              <span className="modal-stat-val gold">
+                +{matchSummary ? matchSummary.score.toLocaleString() : 0}
               </span>
             </div>
+            <div className="modal-stat-cell">
+              <span className="modal-stat-kicker">对局时长</span>
+              <span className="modal-stat-val">
+                {formatPlayDuration(matchSummary?.durationSeconds ?? 0)}
+              </span>
+            </div>
+            <div className="modal-stat-cell">
+              <span className="modal-stat-kicker">当前排名</span>
+              <span className={`modal-stat-val ${outcome.winner}`}>
+                {myRank ? `#${myRank}` : '结算中'}
+              </span>
+            </div>
+          </div>
+
+          <div className="modal-meta-inline">
+            鏖战 {turnCount} 回合 · 破坏 {capturedTotal} 怪兽 · 胜方 LP{' '}
+            {outcome.winner === 'red' ? armyForce.red : armyForce.black}
           </div>
 
           <div className="modal-actions">
@@ -109,7 +131,23 @@ export function GameModals({
             >
               再来一局
             </button>
-            <button type="button" className="btn-secondary-gold" onClick={onReturnTitle}>
+            <div className="modal-actions-split">
+              <button
+                type="button"
+                className="btn-secondary-gold"
+                onClick={() => onOpenCommunity('leaderboard')}
+              >
+                查看决斗榜
+              </button>
+              <button
+                type="button"
+                className="btn-secondary-gold"
+                onClick={() => onOpenCommunity('feedback')}
+              >
+                留言 / 提建议
+              </button>
+            </div>
+            <button type="button" className="btn-ghost-dark" onClick={onReturnTitle}>
               返回主界面
             </button>
           </div>

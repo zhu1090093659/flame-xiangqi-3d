@@ -23,6 +23,7 @@ interface BattleHudProps {
   onUndo: () => void;
   onNewGame: () => void;
   onOpenRoster: () => void;
+  onOpenCommunity: () => void;
   onToggleCollapse: () => void;
   onToggleMute: () => void;
   onToggleBgm: () => void;
@@ -52,6 +53,7 @@ export function BattleHud({
   onUndo,
   onNewGame,
   onOpenRoster,
+  onOpenCommunity,
   onToggleCollapse,
   onToggleMute,
   onToggleBgm,
@@ -314,6 +316,14 @@ export function BattleHud({
                 onClick={onOpenRoster}
               >
                 怪兽图鉴
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={onOpenCommunity}
+                data-testid="hud-community-btn"
+              >
+                榜单留言
               </button>
               <button
                 type="button"

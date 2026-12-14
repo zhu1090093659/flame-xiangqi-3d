@@ -1,25 +1,48 @@
+import type { PlayerProfile } from '../game/communityTypes';
 import type { Difficulty, Side } from '../game/types';
 
 interface TitleScreenProps {
   playerSide: Side;
   difficulty: Difficulty;
+  player: PlayerProfile | null;
+  myRank: number | null;
   onSelectSide: (side: Side) => void;
   onSelectDifficulty: (difficulty: Difficulty) => void;
   onStart: () => void;
   onOpenRoster: () => void;
+  onOpenCommunity: () => void;
 }
 
 export function TitleScreen({
   playerSide,
   difficulty,
+  player,
+  myRank,
   onSelectSide,
   onSelectDifficulty,
   onStart,
   onOpenRoster,
+  onOpenCommunity,
 }: TitleScreenProps) {
   return (
     <div className="title-overlay" role="region" aria-label="游戏主界面">
       <div className="title-scrim" aria-hidden="true" />
+
+      <div className="title-top-row">
+        <button
+          type="button"
+          className="guest-pill"
+          onClick={onOpenCommunity}
+          data-testid="guest-profile-pill"
+        >
+          <span className="guest-pill-name">{player?.nickname ?? '正在分配游客档案...'}</span>
+          {player && (
+            <span className="guest-pill-stats">
+              {myRank ? `#${myRank}` : '待登榜'} · {player.totalScore.toLocaleString()}分
+            </span>
+          )}
+        </button>
+      </div>
 
       <div className="title-content">
         <div className="title-emblem-row">
@@ -129,6 +152,14 @@ export function TitleScreen({
             onClick={onOpenRoster}
           >
             怪兽图鉴
+          </button>
+          <button
+            type="button"
+            className="btn-secondary-gold"
+            onClick={onOpenCommunity}
+            data-testid="open-community-btn"
+          >
+            决斗榜 · 留言
           </button>
         </div>
       </div>

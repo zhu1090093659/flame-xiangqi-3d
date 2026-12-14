@@ -8,7 +8,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "prebuild": "[ -d node_modules/.bin ] || bun install || npm install",
     "build": "vite build",
-    "prelint": "[ -d node_modules/.bin ] || bun install || npm install",
+    "prelint": "([ -d node_modules/.bin ] || bun install || npm install) && ([ -f .cloudflare/types/index.d.ts ] || bunx cf workers types)",
     "lint": "tsc --noEmit",
     "preview": "vite preview"
   },

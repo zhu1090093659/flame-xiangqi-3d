@@ -1,5 +1,7 @@
 node_modules/
 dist/
 .cloudflare/
+.dev.vars
+.dev.vars.*
 bun.lock
 .DS_Store

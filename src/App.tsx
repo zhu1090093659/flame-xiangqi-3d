@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BattleHud } from './components/BattleHud';
-import { GameModals } from './components/GameModals';
+import { CommunityModal, type CommunityTab } from './components/CommunityModal';
+import { GameModals, type MatchSummary } from './components/GameModals';
 import { HeroRosterModal } from './components/HeroRosterModal';
 import { PKCutIn } from './components/PKCutIn';
 import { TitleScreen } from './components/TitleScreen';
 import { generateBattleCallout } from './game/battleLines';
+import {
+  initGuestSession,
+  reportMatchFinish,
+  sendSessionHeartbeat,
+} from './game/communityApi';
+import type { PlayerProfile } from './game/communityTypes';
 import { getPieceChar } from './game/pieceArt';
+import { computeMatchFinishBonus, computeStepScore } from './game/scoreRules';
 import { soundEngine } from './game/soundEngine';
 import type {
   BattleLogEntry,
@@ -16,6 +24,7 @@ import type {
   GameOutcome,
   GamePhase,
   Move,
+  PieceType,
   Side,
 } from './game/types';
 import { chooseBestMove } from './game/xiangqiAI';
@@ -44,6 +53,13 @@ interface HistorySnapshot {
 
 const INITIAL_OUTCOME: GameOutcome = { winner: null, reason: null };
 
+function createMatchId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `m_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
+}
+
 export default function App() {
   const autostart = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -71,6 +87,12 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('player');
   const [uiCollapsed, setUiCollapsed] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
+  const [communityOpen, setCommunityOpen] = useState(false);
+  const [communityTab, setCommunityTab] = useState<CommunityTab>('leaderboard');
+  const [communityRefreshNonce, setCommunityRefreshNonce] = useState(0);
+  const [player, setPlayer] = useState<PlayerProfile | null>(null);
+  const [myRank, setMyRank] = useState<number | null>(null);
+  const [lastMatchSummary, setLastMatchSummary] = useState<MatchSummary | null>(null);
   const [muted, setMuted] = useState(false);
   const [bgmEnabled, setBgmEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
@@ -81,6 +103,20 @@ export default function App() {
   const cutInTimerRef = useRef<number | null>(null);
   const aiTimerRef = useRef<number | null>(null);
   const gameOverTimerRef = useRef<number | null>(null);
+  const moveFlushTimerRef = useRef<number | null>(null);
+
+  // Guest activity & match telemetry accumulators
+  const pendingSecondsRef = useRef(0);
+  const pendingMovesRef = useRef(0);
+  const pendingChecksRef = useRef(0);
+  const pendingCapturedTypesRef = useRef<PieceType[]>([]);
+  const lastActivityAtRef = useRef(Date.now());
+  const matchIdRef = useRef(createMatchId());
+  const matchSecondsRef = useRef(0);
+  const matchPlayerMovesRef = useRef(0);
+  const matchPlayerCapturesRef = useRef(0);
+  const matchStepScoreRef = useRef(0);
+  const matchFinishedReportedRef = useRef(false);
 
   const stateRef = useRef({
     phase,
@@ -140,6 +176,142 @@ export default function App() {
     }
   }, [phase, inCheckSide, armyForce.redPercent, armyForce.blackPercent]);
 
+  const flushHeartbeat = useCallback(async (useBeacon = false): Promise<boolean> => {
+    const deltaSeconds = pendingSecondsRef.current;
+    const deltaMoves = pendingMovesRef.current;
+    const deltaChecks = pendingChecksRef.current;
+    const capturedTypes = pendingCapturedTypesRef.current;
+
+    if (deltaSeconds <= 0 && deltaMoves <= 0) {
+      return false;
+    }
+
+    pendingSecondsRef.current = 0;
+    pendingMovesRef.current = 0;
+    pendingChecksRef.current = 0;
+    pendingCapturedTypesRef.current = [];
+
+    try {
+      const res = await sendSessionHeartbeat(
+        {
+          deltaSeconds,
+          deltaMoves,
+          deltaChecks,
+          capturedTypes,
+          side: stateRef.current.playerSide,
+          difficulty: stateRef.current.difficulty,
+        },
+        useBeacon,
+      );
+      if (res) {
+        setPlayer(res.player);
+        setMyRank(res.myRank);
+      }
+      return true;
+    } catch {
+      if (!useBeacon) {
+        pendingSecondsRef.current += deltaSeconds;
+        pendingMovesRef.current += deltaMoves;
+        pendingChecksRef.current += deltaChecks;
+        pendingCapturedTypesRef.current = [...capturedTypes, ...pendingCapturedTypesRef.current];
+      }
+      return false;
+    }
+  }, []);
+
+  // Auto-provision guest identity on initial entry
+  useEffect(() => {
+    let active = true;
+    void initGuestSession(stateRef.current.playerSide, stateRef.current.difficulty)
+      .then((res) => {
+        if (!active) return;
+        setPlayer(res.player);
+        setMyRank(res.myRank);
+      })
+      .catch(() => {
+        // Degrade silently when backend is unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Active play-time ticker + periodic heartbeat + pagehide beacon flush
+  useEffect(() => {
+    const markActivity = () => {
+      lastActivityAtRef.current = Date.now();
+    };
+
+    window.addEventListener('pointerdown', markActivity, { passive: true });
+    window.addEventListener('keydown', markActivity, { passive: true });
+    window.addEventListener('wheel', markActivity, { passive: true });
+
+    const secondTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const isPlaying = stateRef.current.phase === 'playing';
+      const recentlyActive = now - lastActivityAtRef.current <= 90_000;
+      if (isPlaying || recentlyActive) {
+        pendingSecondsRef.current += 1;
+        if (isPlaying) {
+          matchSecondsRef.current += 1;
+        }
+      }
+    }, 1000);
+
+    const heartbeatTimer = window.setInterval(() => {
+      void flushHeartbeat(false);
+    }, 25_000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushHeartbeat(true);
+      } else {
+        lastActivityAtRef.current = Date.now();
+      }
+    };
+
+    const onPageHide = () => {
+      void flushHeartbeat(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      window.clearInterval(secondTimer);
+      window.clearInterval(heartbeatTimer);
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+      window.removeEventListener('wheel', markActivity);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      if (moveFlushTimerRef.current !== null) {
+        window.clearTimeout(moveFlushTimerRef.current);
+        moveFlushTimerRef.current = null;
+      }
+    };
+  }, [flushHeartbeat]);
+
+  const handlePlayerUpdated = useCallback((nextPlayer: PlayerProfile, nextRank: number | null) => {
+    setPlayer(nextPlayer);
+    setMyRank(nextRank);
+  }, []);
+
+  const handleOpenCommunity = useCallback(
+    (tab: CommunityTab = 'leaderboard') => {
+      setRosterOpen(false);
+      setCommunityTab(tab);
+      setCommunityOpen(true);
+      void flushHeartbeat(false).then((flushed) => {
+        if (flushed) {
+          setCommunityRefreshNonce((prev) => prev + 1);
+        }
+      });
+    },
+    [flushHeartbeat],
+  );
+
   // Unlock Web Audio + start BGM smoothly on first user interaction anywhere
   useEffect(() => {
     const unlock = () => {
@@ -187,6 +359,48 @@ export default function App() {
     const nextOutcome = getGameOutcome(nextBoard, nextTurn);
     const causesCheck = isInCheck(nextBoard, nextTurn);
     const isCheckmate = nextOutcome.winner !== null;
+
+    // Track player step score & telemetry for leaderboard
+    if (move.piece.side === s.playerSide) {
+      const capturedTypes = move.captured ? [move.captured.type] : [];
+      const moveScore = computeStepScore({
+        moves: 1,
+        capturedTypes,
+        checks: causesCheck ? 1 : 0,
+      });
+
+      pendingMovesRef.current += 1;
+      matchPlayerMovesRef.current += 1;
+      matchStepScoreRef.current += moveScore;
+      if (move.captured) {
+        pendingCapturedTypesRef.current.push(move.captured.type);
+        matchPlayerCapturesRef.current += 1;
+      }
+      if (causesCheck) {
+        pendingChecksRef.current += 1;
+      }
+
+      setPlayer((prev) =>
+        prev
+          ? {
+              ...prev,
+              totalScore: prev.totalScore + moveScore,
+              movesMade: prev.movesMade + 1,
+              capturesMade: prev.capturesMade + capturedTypes.length,
+            }
+          : prev,
+      );
+
+      if (!isCheckmate) {
+        if (moveFlushTimerRef.current !== null) {
+          window.clearTimeout(moveFlushTimerRef.current);
+        }
+        moveFlushTimerRef.current = window.setTimeout(() => {
+          moveFlushTimerRef.current = null;
+          void flushHeartbeat(false);
+        }, 4000);
+      }
+    }
 
     const notation = formatXiangqiNotation(move);
     const callout = generateBattleCallout(move, {
@@ -261,6 +475,76 @@ export default function App() {
       if (nextOutcome.winner) {
         setOutcome(nextOutcome);
         const didPlayerWin = nextOutcome.winner === stateRef.current.playerSide;
+
+        if (!matchFinishedReportedRef.current) {
+          matchFinishedReportedRef.current = true;
+          if (moveFlushTimerRef.current !== null) {
+            window.clearTimeout(moveFlushTimerRef.current);
+            moveFlushTimerRef.current = null;
+          }
+
+          const finalForce = evaluateArmyForce(nextBoard);
+          const remainingLp =
+            stateRef.current.playerSide === 'red' ? finalForce.red : finalForce.black;
+          const durationSeconds = Math.max(1, matchSecondsRef.current);
+          const turnsFinished = s.turnCount + 1;
+          const result: 'win' | 'loss' = didPlayerWin ? 'win' : 'loss';
+          const reason = nextOutcome.reason ?? 'checkmate';
+
+          const pendingSeconds = pendingSecondsRef.current;
+          const pendingMoves = pendingMovesRef.current;
+          const pendingChecks = pendingChecksRef.current;
+          const pendingCapturedTypes = pendingCapturedTypesRef.current;
+          pendingSecondsRef.current = 0;
+          pendingMovesRef.current = 0;
+          pendingChecksRef.current = 0;
+          pendingCapturedTypesRef.current = [];
+
+          const estimatedBonus = computeMatchFinishBonus({
+            result,
+            difficulty: stateRef.current.difficulty,
+            turns: turnsFinished,
+            playerMoves: matchPlayerMovesRef.current,
+            remainingLp,
+          });
+          setLastMatchSummary({
+            score: matchStepScoreRef.current + estimatedBonus,
+            bonus: estimatedBonus,
+            durationSeconds,
+          });
+
+          void reportMatchFinish({
+            matchId: matchIdRef.current,
+            side: stateRef.current.playerSide,
+            difficulty: stateRef.current.difficulty,
+            result,
+            reason,
+            turns: turnsFinished,
+            playerMoves: matchPlayerMovesRef.current,
+            captures: matchPlayerCapturesRef.current,
+            remainingLp,
+            durationSeconds,
+            inMatchStepScore: matchStepScoreRef.current,
+            pendingSeconds,
+            pendingMoves,
+            pendingChecks,
+            pendingCapturedTypes,
+          })
+            .then((res) => {
+              if (!res) return;
+              setPlayer(res.player);
+              setMyRank(res.myRank);
+              setLastMatchSummary({
+                score: res.matchTotalScore,
+                bonus: res.bonusAwarded,
+                durationSeconds,
+              });
+            })
+            .catch(() => {
+              // Keep optimistic summary on network failure
+            });
+        }
+
         gameOverTimerRef.current = window.setTimeout(() => {
           soundEngine.playGameOver(didPlayerWin);
           setPhase('gameover');
@@ -280,7 +564,7 @@ export default function App() {
       onImpact();
       finishMove();
     }
-  }, []);
+  }, [flushHeartbeat]);
 
   const handleSquareClick = useCallback(
     (pos: BoardPos) => {
@@ -368,6 +652,14 @@ export default function App() {
   const startFreshGame = useCallback(
     (sideOverride?: Side) => {
       clearPendingTimers();
+      void flushHeartbeat(false);
+      matchIdRef.current = createMatchId();
+      matchSecondsRef.current = 0;
+      matchPlayerMovesRef.current = 0;
+      matchPlayerCapturesRef.current = 0;
+      matchStepScoreRef.current = 0;
+      matchFinishedReportedRef.current = false;
+      setLastMatchSummary(null);
       const targetSide = sideOverride ?? playerSide;
       const freshBoard = createInitialBoard();
 
@@ -386,6 +678,7 @@ export default function App() {
       setIsAiThinking(false);
       setIsAnimating(false);
       setRosterOpen(false);
+      setCommunityOpen(false);
       setPhase('playing');
 
       soundEngine.unlockAndStartBgm('battle');
@@ -405,7 +698,7 @@ export default function App() {
       }
       setCameraPreset('player');
     },
-    [clearPendingTimers, playerSide],
+    [clearPendingTimers, flushHeartbeat, playerSide],
   );
 
   const handleAiMoveNow = useCallback(() => {
@@ -489,6 +782,18 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
 
+      const target = e.target as HTMLElement | null;
+      if (
+        communityOpen ||
+        (target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable))
+      ) {
+        return;
+      }
+
       if (phase === 'title' && !rosterOpen) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -533,7 +838,15 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, rosterOpen, startFreshGame, handleToggleMute, handleToggleBgm, handleCameraPreset]);
+  }, [
+    phase,
+    rosterOpen,
+    communityOpen,
+    startFreshGame,
+    handleToggleMute,
+    handleToggleBgm,
+    handleCameraPreset,
+  ]);
 
   return (
     <main className="app-shell">
@@ -547,6 +860,8 @@ export default function App() {
         <TitleScreen
           playerSide={playerSide}
           difficulty={difficulty}
+          player={player}
+          myRank={myRank}
           onSelectSide={(s) => {
             setPlayerSide(s);
             sceneRef.current?.setPlayerSide(s);
@@ -554,6 +869,7 @@ export default function App() {
           onSelectDifficulty={setDifficulty}
           onStart={() => startFreshGame()}
           onOpenRoster={() => setRosterOpen(true)}
+          onOpenCommunity={() => handleOpenCommunity('leaderboard')}
         />
       )}
 
@@ -580,6 +896,7 @@ export default function App() {
           onUndo={handleUndo}
           onNewGame={() => startFreshGame()}
           onOpenRoster={() => setRosterOpen(true)}
+          onOpenCommunity={() => handleOpenCommunity('leaderboard')}
           onToggleCollapse={() => setUiCollapsed((prev) => !prev)}
           onToggleMute={handleToggleMute}
           onToggleBgm={handleToggleBgm}
@@ -597,12 +914,31 @@ export default function App() {
         turnCount={turnCount}
         capturedTotal={redCaptured.length + blackCaptured.length}
         armyForce={armyForce}
+        matchSummary={lastMatchSummary}
+        myRank={myRank}
         onResume={() => setPhase('playing')}
         onRestart={() => startFreshGame()}
         onReturnTitle={handleReturnTitle}
+        onOpenCommunity={handleOpenCommunity}
       />
 
       <HeroRosterModal open={rosterOpen} onClose={() => setRosterOpen(false)} />
+
+      <CommunityModal
+        open={communityOpen}
+        initialTab={communityTab}
+        refreshNonce={communityRefreshNonce}
+        player={player}
+        myRank={myRank}
+        gameContext={{
+          difficulty,
+          side: playerSide,
+          turnCount: phase === 'title' ? 0 : turnCount,
+          phase,
+        }}
+        onPlayerUpdated={handlePlayerUpdated}
+        onClose={() => setCommunityOpen(false)}
+      />
     </main>
   );
 }
