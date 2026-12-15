@@ -29,7 +29,9 @@ export interface Move {
   captured: Piece | null;
 }
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'diagnostic' | 'playing' | 'paused' | 'gameover';
+
+export type GameMode = 'campaign' | 'free';
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
 

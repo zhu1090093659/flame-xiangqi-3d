@@ -571,6 +571,9 @@ export function CommunityModal({
           ) : (
             <div className="profile-identity">
               <span className="profile-name">{player?.nickname ?? '正在分配身份...'}</span>
+              {player?.titleBadge && (
+                <span className="title-badge-chip">{player.titleBadge}</span>
+              )}
               <button
                 type="button"
                 className="text-action-btn"
@@ -652,6 +655,14 @@ export function CommunityModal({
                     onClick={() => setSort('score')}
                   >
                     决斗积分
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${sort === 'skill' ? 'active' : ''}`}
+                    onClick={() => setSort('skill')}
+                    data-testid="leaderboard-sort-skill"
+                  >
+                    棋力阶位
                   </button>
                   <button
                     type="button"
@@ -745,6 +756,11 @@ export function CommunityModal({
                           </td>
                           <th scope="row" className="col-player">
                             <span className="player-name-text">{entry.nickname}</span>
+                            {entry.titleBadge ? (
+                              <span className="title-badge-chip">{entry.titleBadge}</span>
+                            ) : entry.peakSkillLevel > 0 ? (
+                              <span className="title-badge-chip">胜 Lv.{entry.peakSkillLevel}</span>
+                            ) : null}
                             {entry.isCurrentPlayer && <span className="me-mark">我</span>}
                           </th>
                           <td data-label="积分" className="col-num col-score">

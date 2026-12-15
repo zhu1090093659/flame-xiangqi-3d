@@ -1,6 +1,6 @@
-import type { Difficulty, GamePhase, Side } from './types';
+import type { Difficulty, GameMode, GamePhase, Side } from './types';
 
-export type LeaderboardSort = 'score' | 'time' | 'recent';
+export type LeaderboardSort = 'score' | 'skill' | 'time' | 'recent';
 
 export type FeedbackCategory = 'chat' | 'suggestion' | 'bug';
 
@@ -18,6 +18,11 @@ export interface PlayerProfile {
   capturesMade: number;
   favoriteSide: Side;
   lastDifficulty: Difficulty;
+  skillRating: number;
+  peakSkillLevel: number;
+  campaignStage: number;
+  diagnosticDone: boolean;
+  titleBadge: string;
   createdAt: number;
   lastSeenAt: number;
   // Admin-only fields
@@ -53,6 +58,8 @@ export interface FeedbackContext {
   device?: string;
   viewport?: string;
   difficulty?: Difficulty;
+  mode?: GameMode;
+  aiLevel?: number;
   side?: Side;
   turnCount?: number;
   phase?: GamePhase;

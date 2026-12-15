@@ -1,16 +1,35 @@
+import type { CSSProperties } from 'react';
+import {
+  WASM_MIN_SKILL_LEVEL,
+  difficultyToSkillLevel,
+  getSkillLevelProfile,
+} from '../game/ai/skillLevels';
+import {
+  CAMPAIGN_MAIN_STAGES,
+  computeCampaignRoadmap,
+  computeStageAiLevel,
+  getStageDefinition,
+  type PlayerLadderState,
+} from '../game/campaign';
 import { APP_VERSION } from '../game/changelog';
 import type { PlayerProfile } from '../game/communityTypes';
-import type { Difficulty, Side } from '../game/types';
+import type { Difficulty, GameMode, Side } from '../game/types';
 
 interface TitleScreenProps {
+  gameMode: GameMode;
   playerSide: Side;
   difficulty: Difficulty;
+  freeSkillLevel: number;
+  ladder: PlayerLadderState;
   player: PlayerProfile | null;
   myRank: number | null;
   hasUnreadChangelog: boolean;
+  onSelectGameMode: (mode: GameMode) => void;
   onSelectSide: (side: Side) => void;
   onSelectDifficulty: (difficulty: Difficulty) => void;
+  onSelectFreeSkillLevel: (level: number) => void;
   onStart: () => void;
+  onStartDiagnostic: () => void;
   onOpenRoster: () => void;
   onOpenCommunity: () => void;
   onOpenChangelog: () => void;
@@ -18,19 +37,32 @@ interface TitleScreenProps {
 }
 
 export function TitleScreen({
+  gameMode,
   playerSide,
   difficulty,
+  freeSkillLevel,
+  ladder,
   player,
   myRank,
   hasUnreadChangelog,
+  onSelectGameMode,
   onSelectSide,
   onSelectDifficulty,
+  onSelectFreeSkillLevel,
   onStart,
+  onStartDiagnostic,
   onOpenRoster,
   onOpenCommunity,
   onOpenChangelog,
   onOpenSettings,
 }: TitleScreenProps) {
+  const roadmap = computeCampaignRoadmap(ladder);
+  const currentStageDef = getStageDefinition(ladder.currentStage);
+  const nextCampaignLevel = computeStageAiLevel(ladder);
+  const freeProfile = getSkillLevelProfile(freeSkillLevel);
+  const freeSliderPct = ((freeSkillLevel - 1) / 19) * 100;
+  const displayBadge = ladder.titleBadge || player?.titleBadge || '';
+
   return (
     <div className="title-overlay" role="region" aria-label="游戏主界面">
       <div className="title-scrim" aria-hidden="true" />
@@ -54,6 +86,7 @@ export function TitleScreen({
           data-testid="guest-profile-pill"
         >
           <span className="guest-pill-name">{player?.nickname ?? '正在分配游客档案...'}</span>
+          {displayBadge && <span className="title-badge-chip">{displayBadge}</span>}
           {player && (
             <span className="guest-pill-stats">
               {myRank ? `#${myRank}` : '待登榜'} · {player.totalScore.toLocaleString()}分
@@ -120,15 +153,33 @@ export function TitleScreen({
           </svg>
           <div>
             <h1 className="title-heading">怪兽象棋 3D</h1>
-            <p className="title-subheading">立体影像怪兽召唤 · 热血回合决斗</p>
+            <p className="title-subheading">立体影像怪兽召唤 · 动态棋力闯关</p>
           </div>
         </div>
 
-        <p className="title-desc">
-          十四大专属决斗怪兽全息降临楚河汉界。炽炎神域与冥雷暗影正面交锋，每一次落子触发怪兽奥义演出与燃魂摇滚交响对战。
-        </p>
-
         <div className="title-options">
+          <div className="option-row">
+            <span className="option-label">决斗模式</span>
+            <div className="segmented-bar" role="group" aria-label="选择决斗模式">
+              <button
+                type="button"
+                className={`seg-btn ${gameMode === 'campaign' ? 'active' : ''}`}
+                onClick={() => onSelectGameMode('campaign')}
+                data-testid="mode-campaign-btn"
+              >
+                动态闯关
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${gameMode === 'free' ? 'active' : ''}`}
+                onClick={() => onSelectGameMode('free')}
+                data-testid="mode-free-btn"
+              >
+                自由切磋
+              </button>
+            </div>
+          </div>
+
           <div className="option-row">
             <span className="option-label">选择卡组阵营</span>
             <div className="segmented-bar" role="group" aria-label="选择阵营">
@@ -149,32 +200,115 @@ export function TitleScreen({
             </div>
           </div>
 
-          <div className="option-row">
-            <span className="option-label">对手决斗等级</span>
-            <div className="segmented-bar" role="group" aria-label="选择难度">
-              <button
-                type="button"
-                className={`seg-btn ${difficulty === 'easy' ? 'active' : ''}`}
-                onClick={() => onSelectDifficulty('easy')}
-              >
-                见习决斗者
-              </button>
-              <button
-                type="button"
-                className={`seg-btn ${difficulty === 'normal' ? 'active' : ''}`}
-                onClick={() => onSelectDifficulty('normal')}
-              >
-                大师决斗者
-              </button>
-              <button
-                type="button"
-                className={`seg-btn ${difficulty === 'hard' ? 'active' : ''}`}
-                onClick={() => onSelectDifficulty('hard')}
-              >
-                决斗王
-              </button>
+          {gameMode === 'campaign' ? (
+            <div className="campaign-panel" data-testid="campaign-panel">
+              <div className="campaign-panel-head">
+                <span className="campaign-stage-current">
+                  {ladder.currentStage > CAMPAIGN_MAIN_STAGES
+                    ? currentStageDef.name
+                    : `第 ${ladder.currentStage} 关 · ${currentStageDef.name}`}
+                </span>
+                <div className="campaign-panel-meta">
+                  {ladder.calibrated ? (
+                    <span className="campaign-level-tag">
+                      动态匹配 Lv.{nextCampaignLevel}
+                      {nextCampaignLevel >= WASM_MIN_SKILL_LEVEL ? ' · WASM 强算' : ''}
+                    </span>
+                  ) : (
+                    <span className="campaign-level-tag is-uncalibrated">未定级 · 支持首局自动校准</span>
+                  )}
+                  <button
+                    type="button"
+                    className="text-action-btn"
+                    onClick={onStartDiagnostic}
+                    data-testid="retest-diagnostic-btn"
+                  >
+                    {ladder.diagnosticCompleted ? '重测棋力' : '30秒残局定级'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="campaign-track" aria-label="五关闯关路线">
+                {roadmap.map((item) => (
+                  <div
+                    key={item.stage}
+                    className={`campaign-node is-${item.status}`}
+                    title={`${item.name} · ${item.title}`}
+                  >
+                    <span className="campaign-node-num">
+                      {item.status === 'cleared' ? '✓' : item.stage}
+                    </span>
+                    <span className="campaign-node-title">{item.title}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="option-row">
+              <div className="free-level-head">
+                <span className="option-label">对手棋力</span>
+                <span className="free-level-readout" data-testid="free-level-readout">
+                  Lv.{freeProfile.level} · {freeProfile.tierLabel}
+                  {freeProfile.level >= WASM_MIN_SKILL_LEVEL ? ' · WASM' : ''}
+                </span>
+              </div>
+              <div className="segmented-bar" role="group" aria-label="快捷难度">
+                <button
+                  type="button"
+                  className={`seg-btn ${freeSkillLevel === difficultyToSkillLevel('easy') ? 'active' : ''}`}
+                  onClick={() => {
+                    onSelectDifficulty('easy');
+                    onSelectFreeSkillLevel(difficultyToSkillLevel('easy'));
+                  }}
+                >
+                  见习 Lv.4
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${freeSkillLevel === difficultyToSkillLevel('normal') ? 'active' : ''}`}
+                  onClick={() => {
+                    onSelectDifficulty('normal');
+                    onSelectFreeSkillLevel(difficultyToSkillLevel('normal'));
+                  }}
+                >
+                  大师 Lv.9
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${freeSkillLevel === difficultyToSkillLevel('hard') ? 'active' : ''}`}
+                  onClick={() => {
+                    onSelectDifficulty('hard');
+                    onSelectFreeSkillLevel(difficultyToSkillLevel('hard'));
+                  }}
+                >
+                  决斗王 Lv.14
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${freeSkillLevel === 20 ? 'active' : ''}`}
+                  onClick={() => {
+                    onSelectDifficulty('hard');
+                    onSelectFreeSkillLevel(20);
+                  }}
+                >
+                  巅峰 Lv.20
+                </button>
+              </div>
+              <input
+                type="range"
+                className="opacity-range-slider free-level-slider"
+                min={1}
+                max={20}
+                step={1}
+                value={freeSkillLevel}
+                aria-label="自定义 AI 棋力等级 1 到 20"
+                aria-valuetext={`Lv.${freeSkillLevel} ${freeProfile.tierLabel}`}
+                style={{ '--slider-progress': `${freeSliderPct}%` } as CSSProperties}
+                onChange={(e) => onSelectFreeSkillLevel(Number(e.target.value))}
+                data-testid="free-level-slider"
+              />
+            </div>
+          )}
         </div>
 
         <div className="title-actions">
@@ -184,8 +318,24 @@ export function TitleScreen({
             data-start="true"
             onClick={onStart}
           >
-            开始决斗
+            {gameMode === 'campaign'
+              ? ladder.clearedStage > 0
+                ? `挑战第 ${ladder.currentStage} 关`
+                : '开始闯关'
+              : '开始决斗'}
           </button>
+
+          {gameMode === 'campaign' && !ladder.diagnosticCompleted && (
+            <button
+              type="button"
+              className="btn-secondary-gold"
+              onClick={onStartDiagnostic}
+              data-testid="start-diagnostic-btn"
+            >
+              30 秒残局定级
+            </button>
+          )}
+
           <button
             type="button"
             className="btn-secondary-gold"

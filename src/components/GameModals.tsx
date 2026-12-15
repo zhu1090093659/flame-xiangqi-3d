@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
 import { APP_VERSION } from '../game/changelog';
+import type { CampaignMatchOutcomeResult } from '../game/campaign';
 import { formatPlayDuration } from '../game/scoreRules';
-import type { ArmyForce, GameOutcome, GamePhase, Side } from '../game/types';
+import type { ArmyForce, GameMode, GameOutcome, GamePhase, Side } from '../game/types';
 import {
   formatMonsterOpacityLabel,
   MAX_MONSTER_OPACITY,
@@ -13,6 +14,10 @@ export interface MatchSummary {
   score: number;
   bonus: number;
   durationSeconds: number;
+  aiLevel: number;
+  mode: GameMode;
+  stageName?: string;
+  campaignOutcome?: CampaignMatchOutcomeResult | null;
 }
 
 interface GameModalsProps {
@@ -28,6 +33,7 @@ interface GameModalsProps {
   onMonsterOpacityChange: (opacity: number) => void;
   onResume: () => void;
   onRestart: () => void;
+  onNextStage: () => void;
   onReturnTitle: () => void;
   onOpenCommunity: (tab: CommunityTab) => void;
 }
@@ -45,6 +51,7 @@ export function GameModals({
   onMonsterOpacityChange,
   onResume,
   onRestart,
+  onNextStage,
   onReturnTitle,
   onOpenCommunity,
 }: GameModalsProps) {
@@ -132,16 +139,37 @@ export function GameModals({
           ? '困毙绝境 · 对方无怪可动'
           : '直接攻击 · 破坏对方主龙';
 
+    const campaignOutcome = matchSummary?.campaignOutcome ?? null;
+    const isCampaign = matchSummary?.mode === 'campaign' && campaignOutcome !== null;
+
     return (
       <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
         <div className={`status-modal ${playerWon ? 'victory' : 'defeat'}`}>
           <div className="outcome-crest">{outcome.winner === 'red' ? '帥' : '將'}</div>
           <h2 id="gameover-title" className="modal-title">
-            {playerWon ? '决斗胜利!' : '决斗惜败'}
+            {playerWon
+              ? isCampaign
+                ? `${matchSummary?.stageName ?? '本关'} 破关胜利`
+                : '决斗胜利!'
+              : '决斗惜败'}
           </h2>
           <p className="modal-subtitle">
             {winnerLabel}制霸 · {reasonText}
           </p>
+
+          {isCampaign && campaignOutcome && (
+            <div className="campaign-outcome-banner" data-testid="campaign-outcome-banner">
+              {campaignOutcome.promotedTitle && (
+                <div className="campaign-promoted-pill">
+                  晋升头衔：{campaignOutcome.promotedTitle}
+                </div>
+              )}
+              <div className="campaign-rating-line">
+                本场对手 Lv.{matchSummary?.aiLevel} · 下一关预计 Lv.{campaignOutcome.nextStageAiLevel}
+              </div>
+              <p className="campaign-calibration-note">{campaignOutcome.calibrationNote}</p>
+            </div>
+          )}
 
           <div className="modal-stats-row">
             <div className="modal-stat-cell">
@@ -165,19 +193,30 @@ export function GameModals({
           </div>
 
           <div className="modal-meta-inline">
-            鏖战 {turnCount} 回合 · 破坏 {capturedTotal} 怪兽 · 胜方 LP{' '}
-            {outcome.winner === 'red' ? armyForce.red : armyForce.black}
+            对手 Lv.{matchSummary?.aiLevel ?? 9} · 鏖战 {turnCount} 回合 · 破坏 {capturedTotal} 怪兽
           </div>
 
           <div className="modal-actions">
-            <button
-              type="button"
-              className="btn-primary-start"
-              data-start="true"
-              onClick={onRestart}
-            >
-              再来一局
-            </button>
+            {isCampaign && playerWon && campaignOutcome ? (
+              <button
+                type="button"
+                className="btn-primary-start"
+                data-start="true"
+                onClick={onNextStage}
+                data-testid="next-stage-btn"
+              >
+                挑战第 {campaignOutcome.nextStageNumber} 关 · {campaignOutcome.nextStageName}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-primary-start"
+                data-start="true"
+                onClick={onRestart}
+              >
+                {isCampaign ? '再战本关' : '再来一局'}
+              </button>
+            )}
             <div className="modal-actions-split">
               <button
                 type="button"

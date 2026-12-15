@@ -19,6 +19,25 @@ export const DIFFICULTY_MULTIPLIER: Record<Difficulty, number> = {
   hard: 2.0,
 };
 
+/**
+ * Anti-smurfing score multiplier tied directly to actual backend AI skill level (1..20).
+ * Lv 1 = 0.80x, Lv 4 = 1.00x, Lv 9 = 1.50x, Lv 14 = 2.15x, Lv 18 = 2.80x, Lv 20 = 3.20x.
+ */
+const SKILL_LEVEL_MULTIPLIERS: readonly number[] = [
+  0.8, 0.86, 0.93, 1.0, 1.08, 1.18, 1.28, 1.39, 1.5, 1.62,
+  1.75, 1.88, 2.02, 2.16, 2.32, 2.48, 2.64, 2.82, 3.0, 3.2,
+];
+
+export function getSkillLevelMultiplier(aiLevel: number): number {
+  if (!Number.isFinite(aiLevel)) return 1.5;
+  const idx = Math.max(1, Math.min(20, Math.round(aiLevel))) - 1;
+  return SKILL_LEVEL_MULTIPLIERS[idx] ?? 1.5;
+}
+
+export function isValidAiLevel(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 20;
+}
+
 const VALID_PIECE_TYPES = new Set<PieceType>([
   'general',
   'chariot',
@@ -60,11 +79,15 @@ export function computeStepScore(params: {
 export function computeMatchFinishBonus(params: {
   result: 'win' | 'loss';
   difficulty: Difficulty;
+  aiLevel?: number;
   turns: number;
   playerMoves: number;
   remainingLp: number;
 }): number {
-  const mult = DIFFICULTY_MULTIPLIER[params.difficulty] ?? 1.0;
+  const mult =
+    typeof params.aiLevel === 'number' && Number.isFinite(params.aiLevel)
+      ? getSkillLevelMultiplier(params.aiLevel)
+      : (DIFFICULTY_MULTIPLIER[params.difficulty] ?? 1.0);
   const safeTurns = Math.max(1, Math.min(400, Math.floor(params.turns)));
   const safeMoves = Math.max(0, Math.min(200, Math.floor(params.playerMoves)));
   const safeLp = Math.max(0, Math.min(5600, Math.floor(params.remainingLp)));

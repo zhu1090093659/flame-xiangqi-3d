@@ -1,8 +1,14 @@
 import { getPieceImageUrl } from '../game/pieceArt';
-import type { ArmyForce, BattleLogEntry, CameraPreset, Side } from '../game/types';
+import { WASM_MIN_SKILL_LEVEL } from '../game/ai/skillLevels';
+import type { WasmEngineStatus } from '../game/ai/wasmEngine';
+import type { ArmyForce, BattleLogEntry, CameraPreset, GameMode, Side } from '../game/types';
 import { formatMonsterOpacityLabel } from '../scene/boardInteraction';
 
 interface BattleHudProps {
+  gameMode: GameMode;
+  stageLabel: string;
+  aiLevel: number;
+  wasmStatus: WasmEngineStatus;
   turn: Side;
   playerSide: Side;
   turnCount: number;
@@ -36,6 +42,10 @@ interface BattleHudProps {
 }
 
 export function BattleHud({
+  gameMode,
+  stageLabel,
+  aiLevel,
+  wasmStatus,
   turn,
   playerSide,
   turnCount,
@@ -97,12 +107,17 @@ export function BattleHud({
 
           {/* Center Round / Turn / Check Crest */}
           <div className={`turn-crest ${inCheckSide ? 'check-alert' : ''}`}>
-            <div className="turn-round-kicker">TURN {turnCount}</div>
+            <div className="turn-round-kicker" data-testid="turn-stage-kicker">
+              TURN {turnCount} · {gameMode === 'campaign' ? stageLabel : `自由 Lv.${aiLevel}`}
+              {gameMode === 'campaign' ? ` · Lv.${aiLevel}` : ''}
+            </div>
             <div className="turn-main-status" data-testid="turn-status">
               {inCheckSide
                 ? `${inCheckSide === 'red' ? '红方主龙' : '黑方主龙'}告急 · 将军!`
                 : isAiThinking
-                  ? '对手决斗思考中...'
+                  ? aiLevel >= WASM_MIN_SKILL_LEVEL && wasmStatus === 'loading'
+                    ? '唤醒高段强算引擎中...'
+                    : '对手决斗思考中...'
                   : isRedTurn
                     ? '红方行动回合'
                     : '黑方行动回合'}

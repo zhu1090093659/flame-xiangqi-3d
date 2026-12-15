@@ -2,6 +2,7 @@ import type { BoardGrid, Difficulty, Move, Side } from './types';
 import {
   XiangqiEngine,
   XiangqiPosition,
+  type MoveQualityResult,
   type PositionHashEntry,
   type SearchOptions,
   type SearchResult,
@@ -9,7 +10,7 @@ import {
 import { evaluatePosition } from './ai/eval';
 import { lookupOpeningMove } from './ai/openingBook';
 
-export type { PositionHashEntry, SearchOptions, SearchResult };
+export type { MoveQualityResult, PositionHashEntry, SearchOptions, SearchResult };
 
 // Shared persistent engine instance (retains Transposition Table across moves)
 const sharedEngine = new XiangqiEngine();
@@ -67,4 +68,15 @@ export function chooseBestMove(
   options: SearchOptions = {},
 ): Move | null {
   return chooseBestMoveDetailed(board, side, difficulty, options).move;
+}
+
+/**
+ * Estimates centipawn loss of a player's move for background skill calibration.
+ */
+export function evaluatePlayerMoveQuality(
+  boardBefore: BoardGrid,
+  side: Side,
+  playedMove: Move,
+): MoveQualityResult {
+  return sharedEngine.evaluateMoveQuality(boardBefore, side, playedMove);
 }

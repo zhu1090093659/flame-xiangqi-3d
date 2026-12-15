@@ -4,17 +4,19 @@
   "version": "0.1.1",
   "type": "module",
   "scripts": {
-    "predev": "[ -d node_modules/.bin ] || bun install || npm install",
+    "predev": "([ -d node_modules/.bin ] || bun install || npm install) && node scripts/sync-wasm-engine.mjs",
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "prebuild": "[ -d node_modules/.bin ] || bun install || npm install",
+    "prebuild": "([ -d node_modules/.bin ] || bun install || npm install) && node scripts/sync-wasm-engine.mjs",
     "build": "vite build",
     "prelint": "([ -d node_modules/.bin ] || bun install || npm install) && ([ -f .cloudflare/types/index.d.ts ] || bunx cf workers types)",
     "lint": "tsc --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "bun test"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "fairy-stockfish-nnue.wasm": "^1.1.12",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "three": "^0.170.0",

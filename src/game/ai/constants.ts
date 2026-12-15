@@ -170,8 +170,10 @@ export interface DifficultyConfig {
   hardTimeLimitMs: number;
   maxBookPly: number;
   bookRandomness: number; // 0 = top move only, 1 = weighted variety
-  multiPvMargin: number;  // cp window for controlled slight variety on easy
+  multiPvMargin: number;  // cp window for controlled variety on lower tiers
   useFullPruning: boolean;
+  softmaxTemp?: number;   // temperature (cp) for human-like candidate sampling
+  blunderChance?: number; // probability of picking a softer non-suicidal move on beginner tiers
 }
 
 export const DIFFICULTY_CONFIGS: Record<Difficulty, DifficultyConfig> = {

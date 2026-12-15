@@ -7,7 +7,7 @@ import type {
   LeaderboardSort,
   PlayerProfile,
 } from './communityTypes';
-import type { Difficulty, PieceType, Side } from './types';
+import type { Difficulty, GameMode, PieceType, Side } from './types';
 
 const GUEST_STORAGE_KEY = 'flame_xiangqi_guest_auth_v1';
 const ADMIN_STORAGE_KEY = 'flame_xiangqi_admin_token_v1';
@@ -43,6 +43,10 @@ export interface MatchFinishPayload {
   matchId: string;
   side: Side;
   difficulty: Difficulty;
+  mode?: GameMode;
+  aiLevel?: number;
+  campaignStage?: number;
+  skillRating?: number;
   result: 'win' | 'loss';
   reason: 'checkmate' | 'stalemate' | 'king_captured';
   turns: number;
@@ -55,6 +59,11 @@ export interface MatchFinishPayload {
   pendingMoves: number;
   pendingChecks: number;
   pendingCapturedTypes: PieceType[];
+}
+
+export interface LadderSyncPayload {
+  skillRating: number;
+  diagnosticDone: boolean;
 }
 
 export interface MatchFinishResult {
@@ -188,6 +197,23 @@ export async function renameGuest(
       playerId: auth.playerId,
       playerToken: auth.playerToken,
       nickname,
+    }),
+  });
+}
+
+export async function syncLadderProfile(
+  payload: LadderSyncPayload,
+): Promise<{ player: PlayerProfile; myRank: number | null } | null> {
+  const auth = readGuestAuth();
+  if (!auth) return null;
+
+  return requestJson<{ player: PlayerProfile; myRank: number | null }>('/api/profile/ladder', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      playerId: auth.playerId,
+      playerToken: auth.playerToken,
+      ...payload,
     }),
   });
 }

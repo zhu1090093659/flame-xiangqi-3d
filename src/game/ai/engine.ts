@@ -5,6 +5,7 @@ import {
   BLACK,
   BLACK_TAG,
   DIFFICULTY_CONFIGS,
+  type DifficultyConfig,
   ELEPHANT_DELTAS,
   ELEPHANT_EYES,
   IN_BOARD,
@@ -39,6 +40,11 @@ import {
   toSquare,
 } from './constants';
 import { PST_EG, PST_MG, evaluatePosition } from './eval';
+import {
+  type AiEngineBackend,
+  difficultyToSkillLevel,
+  getSkillLevelProfile,
+} from './skillLevels';
 
 const TT_BITS = 19;
 const TT_SIZE = 1 << TT_BITS; // 524,288 entries (~7 MB)
@@ -74,6 +80,8 @@ export interface SearchOptions {
   timeBudgetMs?: number;
   hardTimeLimitMs?: number;
   maxDepth?: number;
+  skillLevel?: number;
+  configOverride?: Partial<DifficultyConfig>;
   historyHashes?: readonly PositionHashEntry[];
   useBook?: boolean;
   bookLookup?: (pos: XiangqiPosition, maxPly: number, randomness: number) => number;
@@ -88,6 +96,16 @@ export interface SearchResult {
   nodes: number;
   elapsedMs: number;
   source: 'book' | 'search' | 'forced' | 'none';
+  backend?: AiEngineBackend;
+  skillLevel?: number;
+}
+
+export interface MoveQualityResult {
+  bestScore: number;
+  playedScore: number;
+  cpLoss: number;
+  isBestMove: boolean;
+  isBlunder: boolean;
 }
 
 export class XiangqiPosition {
@@ -961,7 +979,17 @@ export class XiangqiEngine {
     this.pos.loadFromGrid(grid, side);
     this.rootSide = this.pos.sideToMove;
 
-    const cfg = DIFFICULTY_CONFIGS[difficulty];
+    const resolvedLevel =
+      typeof options.skillLevel === 'number'
+        ? getSkillLevelProfile(options.skillLevel).level
+        : difficultyToSkillLevel(difficulty);
+    const baseCfg =
+      typeof options.skillLevel === 'number'
+        ? getSkillLevelProfile(options.skillLevel).tsConfig
+        : DIFFICULTY_CONFIGS[difficulty];
+    const cfg: DifficultyConfig = options.configOverride
+      ? { ...baseCfg, ...options.configOverride }
+      : baseCfg;
     const maxDepth = options.maxDepth ?? cfg.maxDepth;
     const timeBudgetMs = options.timeBudgetMs ?? cfg.timeBudgetMs;
     const hardTimeLimitMs = options.hardTimeLimitMs ?? cfg.hardTimeLimitMs;
@@ -990,6 +1018,8 @@ export class XiangqiEngine {
         nodes: 0,
         elapsedMs: performance.now() - t0,
         source: 'none',
+        backend: 'ts',
+        skillLevel: resolvedLevel,
       };
     }
 
@@ -1004,6 +1034,8 @@ export class XiangqiEngine {
         nodes: 1,
         elapsedMs: performance.now() - t0,
         source: 'forced',
+        backend: 'ts',
+        skillLevel: resolvedLevel,
       };
     }
 
@@ -1022,6 +1054,8 @@ export class XiangqiEngine {
             nodes: 0,
             elapsedMs: performance.now() - t0,
             source: 'book',
+            backend: 'ts',
+            skillLevel: resolvedLevel,
           };
         }
       }
@@ -1151,16 +1185,48 @@ export class XiangqiEngine {
       }
     }
 
-    // Controlled variety for `easy` difficulty without hanging pieces or missing mates
+    // Controlled human-like variety & beginner softness without intentional mate-in-1 suicide
     if (cfg.multiPvMargin > 0 && completedDepth >= 1 && Math.abs(bestScore) < MATE_BOUND - 200) {
-      const candidates: number[] = [];
+      const blunderChance = cfg.blunderChance ?? 0;
+      const useBlunderWindow = blunderChance > 0 && Math.random() < blunderChance;
+      const effectiveMargin = useBlunderWindow
+        ? Math.round(cfg.multiPvMargin * 1.85)
+        : cfg.multiPvMargin;
+      const temp = Math.max(12, cfg.softmaxTemp ?? Math.round(effectiveMargin * 0.65));
+
+      const candMoves: number[] = [];
+      const candWeights: number[] = [];
+      let totalWeight = 0;
+
       for (let i = 0; i < this.rootMoveCount; i++) {
-        if (this.rootScores[i] >= bestScore - cfg.multiPvMargin) {
-          candidates.push(this.rootMoves[i]);
+        const sc = this.rootScores[i];
+        if (sc <= -MATE_BOUND + 300) continue; // Never walk into immediate forced mate
+        if (sc >= bestScore - effectiveMargin) {
+          if (useBlunderWindow && this.rootMoves[i] === bestMove && this.rootMoveCount > 1) {
+            // Softly down-weight top move when sampling a beginner inaccuracy
+            const w = 0.25;
+            candMoves.push(this.rootMoves[i]);
+            candWeights.push(w);
+            totalWeight += w;
+            continue;
+          }
+          const diff = Math.min(0, sc - bestScore);
+          const w = Math.exp(diff / temp);
+          candMoves.push(this.rootMoves[i]);
+          candWeights.push(w);
+          totalWeight += w;
         }
       }
-      if (candidates.length > 1) {
-        bestMove = candidates[Math.floor(Math.random() * candidates.length)];
+
+      if (candMoves.length > 1 && totalWeight > 0) {
+        let pick = Math.random() * totalWeight;
+        for (let i = 0; i < candMoves.length; i++) {
+          pick -= candWeights[i];
+          if (pick <= 0) {
+            bestMove = candMoves[i];
+            break;
+          }
+        }
       }
     }
 
@@ -1172,6 +1238,79 @@ export class XiangqiEngine {
       nodes: this.nodes,
       elapsedMs: performance.now() - t0,
       source: 'search',
+      backend: 'ts',
+      skillLevel: resolvedLevel,
+    };
+  }
+
+  /**
+   * Quickly estimates a player's move quality (centipawn loss vs shallow tactical best move)
+   * for background hidden-rating calibration.
+   */
+  evaluateMoveQuality(gridBefore: BoardGrid, side: Side, playedMove: Move): MoveQualityResult {
+    const baseline = this.search(gridBefore, side, 'normal', {
+      maxDepth: 3,
+      timeBudgetMs: 32,
+      hardTimeLimitMs: 58,
+      useBook: false,
+      configOverride: {
+        multiPvMargin: 0,
+        useFullPruning: true,
+        blunderChance: 0,
+        softmaxTemp: 0,
+      },
+    });
+
+    const clampScore = (sc: number): number => Math.max(-1500, Math.min(1500, sc));
+    const bestScore = clampScore(baseline.score);
+    const playedEncoded =
+      (toSquare(playedMove.from.row, playedMove.from.col) << 8) |
+      toSquare(playedMove.to.row, playedMove.to.col);
+
+    if (baseline.encodedMove === playedEncoded) {
+      return {
+        bestScore,
+        playedScore: bestScore,
+        cpLoss: 0,
+        isBestMove: true,
+        isBlunder: false,
+      };
+    }
+
+    this.pos.loadFromGrid(gridBefore, side);
+    if (!this.pos.isLegalMove(playedEncoded)) {
+      return {
+        bestScore,
+        playedScore: bestScore,
+        cpLoss: 0,
+        isBestMove: false,
+        isBlunder: false,
+      };
+    }
+
+    this.nodes = 0;
+    this.startTime = performance.now();
+    this.softDeadline = this.startTime + 24;
+    this.hardDeadline = this.startTime + 42;
+    this.aborted = false;
+    this.currentIterDepth = 2;
+    this.useFullPruning = true;
+    this.multiPvMargin = 0;
+    this.baseHistLen = 0;
+
+    this.pos.makeMove(playedEncoded);
+    const rawPlayed = -this.negamax(2, -INF_SCORE, INF_SCORE, 1, true, 0);
+    this.pos.unmakeMove(playedEncoded);
+
+    const playedScore = this.aborted ? bestScore : clampScore(rawPlayed);
+    const cpLoss = Math.max(0, Math.min(600, bestScore - playedScore));
+
+    return {
+      bestScore,
+      playedScore,
+      cpLoss,
+      isBestMove: cpLoss <= 15,
+      isBlunder: cpLoss >= 220,
     };
   }
 
@@ -1207,7 +1346,7 @@ export class XiangqiEngine {
     let bestMove = this.rootMoves[0];
     let bestScore = -INF_SCORE;
     const origAlpha = alpha;
-    const needAllRootScores = !this.useFullPruning; // Easy records exact root move scores for safe variety
+    const needAllRootScores = this.multiPvMargin > 0; // Record exact root move scores for soft candidate sampling
 
     for (let i = 0; i < n; i++) {
       // Incremental selection sort on rootMoves

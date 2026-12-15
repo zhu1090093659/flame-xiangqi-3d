@@ -1,19 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BattleHud } from './components/BattleHud';
 import { CommunityModal, type CommunityTab } from './components/CommunityModal';
+import { DiagnosticHud } from './components/DiagnosticHud';
 import { GameModals, type MatchSummary } from './components/GameModals';
 import { HeroRosterModal } from './components/HeroRosterModal';
 import { PKCutIn } from './components/PKCutIn';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { generateBattleCallout } from './game/battleLines';
+import {
+  applyCampaignMatchOutcome,
+  applyDiagnosticResult,
+  computeStageAiLevel,
+  getStageDefinition,
+  loadLadderState,
+  mergeServerLadderProfile,
+  saveLadderState,
+  type CampaignMatchOutcomeResult,
+  type PlayerLadderState,
+} from './game/campaign';
 import { APP_VERSION, hasUnreadChangelog, markChangelogSeen } from './game/changelog';
 import {
   initGuestSession,
   reportMatchFinish,
   sendSessionHeartbeat,
+  syncLadderProfile,
 } from './game/communityApi';
 import type { PlayerProfile } from './game/communityTypes';
+import {
+  DIAGNOSTIC_TOTAL_QUESTIONS,
+  buildPuzzleBoard,
+  isPuzzleStepMoveCorrect,
+  resolvePuzzleAutoReply,
+  selectNextDiagnosticPuzzle,
+  summarizeDiagnostic,
+  type DiagnosticAttempt,
+  type DiagnosticPuzzle,
+  type DiagnosticSummary,
+} from './game/diagnosticPuzzles';
 import { getPieceChar } from './game/pieceArt';
 import { computeMatchFinishBonus, computeStepScore } from './game/scoreRules';
 import { type AudioSettings, soundEngine } from './game/soundEngine';
@@ -23,6 +47,7 @@ import type {
   BoardPos,
   CameraPreset,
   Difficulty,
+  GameMode,
   GameOutcome,
   GamePhase,
   Move,
@@ -30,6 +55,13 @@ import type {
   Side,
 } from './game/types';
 import { aiClient } from './game/ai/client';
+import {
+  clampSkillLevel,
+  difficultyToSkillLevel,
+  skillLevelToDifficulty,
+} from './game/ai/skillLevels';
+import type { WasmEngineStatus } from './game/ai/wasmEngine';
+import { moveToUci } from './game/ai/xiangqiUci';
 import { computePositionHash, type PositionHashEntry } from './game/xiangqiAI';
 import {
   applyMove,
@@ -60,6 +92,7 @@ interface HistorySnapshot {
   blackCaptured: string[];
   latestBattle: BattleLogEntry | null;
   positionHistory: PositionHashEntry[];
+  uciMoves: string[];
 }
 
 const INITIAL_OUTCOME: GameOutcome = { winner: null, reason: null };
@@ -78,12 +111,40 @@ export default function App() {
   }, []);
 
   const [phase, setPhase] = useState<GamePhase>(autostart ? 'playing' : 'title');
+  const [gameMode, setGameMode] = useState<GameMode>('campaign');
   const [playerSide, setPlayerSide] = useState<Side>('red');
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [freeSkillLevel, setFreeSkillLevel] = useState<number>(() =>
+    difficultyToSkillLevel('normal'),
+  );
+  const [ladder, setLadder] = useState<PlayerLadderState>(() => loadLadderState());
+  const [activeAiLevel, setActiveAiLevel] = useState<number>(() =>
+    computeStageAiLevel(loadLadderState()),
+  );
+  const [activeCampaignStage, setActiveCampaignStage] = useState<number>(
+    () => loadLadderState().currentStage,
+  );
+  const [wasmStatus, setWasmStatus] = useState<WasmEngineStatus>(() =>
+    aiClient.getWasmStatus(),
+  );
+
+  // Diagnostic puzzle test state
+  const [diagPuzzle, setDiagPuzzle] = useState<DiagnosticPuzzle | null>(null);
+  const [diagStepIndex, setDiagStepIndex] = useState(0);
+  const [diagAttempts, setDiagAttempts] = useState<DiagnosticAttempt[]>([]);
+  const [diagShowHint, setDiagShowHint] = useState(false);
+  const [diagFeedback, setDiagFeedback] = useState<{
+    kind: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
+  const [diagSummary, setDiagSummary] = useState<DiagnosticSummary | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
   const [board, setBoard] = useState<BoardGrid>(() => createInitialBoard());
   const [positionHistory, setPositionHistory] = useState<PositionHashEntry[]>(() => [
     computePositionHash(board, 'red'),
   ]);
+  const [uciMoves, setUciMoves] = useState<string[]>([]);
   const [turn, setTurn] = useState<Side>('red');
   const [turnCount, setTurnCount] = useState(1);
   const [selected, setSelected] = useState<BoardPos | null>(null);
@@ -122,6 +183,11 @@ export default function App() {
   const aiRequestSeqRef = useRef(0);
   const gameOverTimerRef = useRef<number | null>(null);
   const moveFlushTimerRef = useRef<number | null>(null);
+  const diagTimerRef = useRef<number | null>(null);
+  const diagStartedAtRef = useRef<number>(Date.now());
+  const diagMistakesRef = useRef<number>(0);
+  const diagUsedHintRef = useRef<boolean>(false);
+  const moveQualitySamplesRef = useRef<Array<{ cpLoss: number; isBlunder: boolean }>>([]);
 
   // Guest activity & match telemetry accumulators
   const pendingSecondsRef = useRef(0);
@@ -138,11 +204,22 @@ export default function App() {
 
   const stateRef = useRef({
     phase,
+    gameMode,
     board,
     positionHistory,
+    uciMoves,
     turn,
     playerSide,
     difficulty,
+    freeSkillLevel,
+    activeAiLevel,
+    activeCampaignStage,
+    ladder,
+    diagPuzzle,
+    diagStepIndex,
+    diagAttempts,
+    diagSummary,
+    diagBusy,
     selected,
     legalMoves,
     isAiThinking,
@@ -155,11 +232,22 @@ export default function App() {
   });
   stateRef.current = {
     phase,
+    gameMode,
     board,
     positionHistory,
+    uciMoves,
     turn,
     playerSide,
     difficulty,
+    freeSkillLevel,
+    activeAiLevel,
+    activeCampaignStage,
+    ladder,
+    diagPuzzle,
+    diagStepIndex,
+    diagAttempts,
+    diagSummary,
+    diagBusy,
     selected,
     legalMoves,
     isAiThinking,
@@ -239,7 +327,12 @@ export default function App() {
     }
   }, []);
 
-  // Auto-provision guest identity on initial entry
+  // Subscribe to lazy-loaded WASM engine status
+  useEffect(() => {
+    return aiClient.subscribeWasmStatus(setWasmStatus);
+  }, []);
+
+  // Auto-provision guest identity on initial entry and merge server ladder stats
   useEffect(() => {
     let active = true;
     void initGuestSession(stateRef.current.playerSide, stateRef.current.difficulty)
@@ -247,6 +340,17 @@ export default function App() {
         if (!active) return;
         setPlayer(res.player);
         setMyRank(res.myRank);
+        setLadder((prev) => {
+          const merged = mergeServerLadderProfile(prev, {
+            skillRating: res.player.skillRating,
+            peakSkillLevel: res.player.peakSkillLevel,
+            campaignStage: res.player.campaignStage,
+            diagnosticDone: res.player.diagnosticDone,
+            titleBadge: res.player.titleBadge,
+          });
+          saveLadderState(merged);
+          return merged;
+        });
       })
       .catch(() => {
         // Degrade silently when backend is unreachable
@@ -376,6 +480,10 @@ export default function App() {
       window.clearTimeout(gameOverTimerRef.current);
       gameOverTimerRef.current = null;
     }
+    if (diagTimerRef.current !== null) {
+      window.clearTimeout(diagTimerRef.current);
+      diagTimerRef.current = null;
+    }
   }, []);
 
   const executeMove = useCallback(
@@ -392,14 +500,31 @@ export default function App() {
       blackCaptured: [...s.blackCaptured],
       latestBattle: s.latestBattle,
       positionHistory: [...s.positionHistory],
+      uciMoves: [...s.uciMoves],
     };
 
+    const boardBeforeMove = s.board;
     const nextBoard = applyMove(s.board, move);
+    const moveUciStr = moveToUci(move);
     const nextTurn = oppositeSide(s.turn);
     const nextOutcome = getGameOutcome(nextBoard, nextTurn);
     const causesCheck = isInCheck(nextBoard, nextTurn);
     const isCheckmate = nextOutcome.winner !== null;
     const nextPosHash = computePositionHash(nextBoard, nextTurn);
+
+    // Non-blocking move quality evaluation for background hidden-rating calibration
+    if (
+      move.piece.side === s.playerSide &&
+      s.gameMode === 'campaign' &&
+      moveQualitySamplesRef.current.length < 20
+    ) {
+      const sampleSide = s.playerSide;
+      const matchIdSnapshot = matchIdRef.current;
+      void aiClient.evaluatePlayerMove(boardBeforeMove, sampleSide, move).then((q) => {
+        if (!q || matchIdRef.current !== matchIdSnapshot) return;
+        moveQualitySamplesRef.current.push({ cpLoss: q.cpLoss, isBlunder: q.isBlunder });
+      });
+    }
 
     // Track player step score & telemetry for leaderboard
     if (move.piece.side === s.playerSide) {
@@ -499,6 +624,7 @@ export default function App() {
     const finishMove = () => {
       setBoard(nextBoard);
       setPositionHistory((prev) => [...prev.slice(-199), nextPosHash]);
+      setUciMoves((prev) => [...prev, moveUciStr]);
       setTurn(nextTurn);
       setTurnCount((prev) => prev + 1);
       setLastMove({ from: move.from, to: move.to });
@@ -542,9 +668,57 @@ export default function App() {
           pendingChecksRef.current = 0;
           pendingCapturedTypesRef.current = [];
 
+          const latestState = stateRef.current;
+          const matchAiLevel = latestState.activeAiLevel;
+          const matchMode = latestState.gameMode;
+          const matchStage = latestState.activeCampaignStage;
+          const stageDef = getStageDefinition(matchStage);
+
+          const samples = moveQualitySamplesRef.current;
+          const evalSamples = samples.length;
+          const avgCpLoss =
+            evalSamples > 0
+              ? samples.reduce((sum, item) => sum + item.cpLoss, 0) / evalSamples
+              : undefined;
+          const blunderRate =
+            evalSamples > 0
+              ? samples.filter((item) => item.isBlunder).length / evalSamples
+              : undefined;
+
+          let campaignOutcome: CampaignMatchOutcomeResult | null = null;
+          let nextRatingForServer = latestState.ladder.hiddenRating;
+
+          if (matchMode === 'campaign') {
+            campaignOutcome = applyCampaignMatchOutcome({
+              state: latestState.ladder,
+              stage: matchStage,
+              aiLevel: matchAiLevel,
+              result,
+              turns: turnsFinished,
+              playerMoves: matchPlayerMovesRef.current,
+              remainingLp,
+              avgCpLoss,
+              blunderRate,
+              evalSamples,
+            });
+            nextRatingForServer = campaignOutcome.nextState.hiddenRating;
+            setLadder(campaignOutcome.nextState);
+            saveLadderState(campaignOutcome.nextState);
+            aiClient.preloadHighTierEngine(campaignOutcome.nextStageAiLevel);
+          } else if (didPlayerWin && matchAiLevel > latestState.ladder.peakDefeatedLevel) {
+            const nextLadder: PlayerLadderState = {
+              ...latestState.ladder,
+              peakDefeatedLevel: matchAiLevel,
+              updatedAt: Date.now(),
+            };
+            setLadder(nextLadder);
+            saveLadderState(nextLadder);
+          }
+
           const estimatedBonus = computeMatchFinishBonus({
             result,
-            difficulty: stateRef.current.difficulty,
+            difficulty: skillLevelToDifficulty(matchAiLevel),
+            aiLevel: matchAiLevel,
             turns: turnsFinished,
             playerMoves: matchPlayerMovesRef.current,
             remainingLp,
@@ -553,12 +727,20 @@ export default function App() {
             score: matchStepScoreRef.current + estimatedBonus,
             bonus: estimatedBonus,
             durationSeconds,
+            aiLevel: matchAiLevel,
+            mode: matchMode,
+            stageName: matchMode === 'campaign' ? stageDef.name : undefined,
+            campaignOutcome,
           });
 
           void reportMatchFinish({
             matchId: matchIdRef.current,
-            side: stateRef.current.playerSide,
-            difficulty: stateRef.current.difficulty,
+            side: latestState.playerSide,
+            difficulty: skillLevelToDifficulty(matchAiLevel),
+            mode: matchMode,
+            aiLevel: matchAiLevel,
+            campaignStage: matchMode === 'campaign' ? matchStage : 0,
+            skillRating: nextRatingForServer,
             result,
             reason,
             turns: turnsFinished,
@@ -576,11 +758,15 @@ export default function App() {
               if (!res) return;
               setPlayer(res.player);
               setMyRank(res.myRank);
-              setLastMatchSummary({
+              setLastMatchSummary((prev) => ({
                 score: res.matchTotalScore,
                 bonus: res.bonusAwarded,
                 durationSeconds,
-              });
+                aiLevel: prev?.aiLevel ?? matchAiLevel,
+                mode: prev?.mode ?? matchMode,
+                stageName: prev?.stageName,
+                campaignOutcome: prev?.campaignOutcome ?? campaignOutcome,
+              }));
             })
             .catch(() => {
               // Keep optimistic summary on network failure
@@ -614,9 +800,232 @@ export default function App() {
     }
   }, [flushHeartbeat]);
 
+  const loadDiagnosticPuzzle = useCallback((puzzle: DiagnosticPuzzle) => {
+    const puzzleBoard = buildPuzzleBoard(puzzle);
+    diagStartedAtRef.current = Date.now();
+    diagMistakesRef.current = 0;
+    diagUsedHintRef.current = false;
+
+    setDiagPuzzle(puzzle);
+    setDiagStepIndex(0);
+    setDiagShowHint(false);
+    setDiagFeedback(null);
+    setDiagBusy(false);
+    setBoard(puzzleBoard);
+    setTurn('red');
+    setSelected(null);
+    setLegalMoves([]);
+    setLastMove(null);
+    setIsAnimating(false);
+
+    if (sceneRef.current) {
+      sceneRef.current.syncBoard(puzzleBoard);
+      sceneRef.current.setSelection(null, []);
+      sceneRef.current.setLastMove(null, null);
+      sceneRef.current.setPlayerSide('red');
+    }
+  }, []);
+
+  const advanceDiagnosticAfterAttempt = useCallback(
+    (attempt: DiagnosticAttempt) => {
+      const nextAttempts = [...stateRef.current.diagAttempts, attempt];
+      setDiagAttempts(nextAttempts);
+      const nextPuzzle = selectNextDiagnosticPuzzle(nextAttempts);
+
+      if (nextPuzzle) {
+        loadDiagnosticPuzzle(nextPuzzle);
+        return;
+      }
+
+      const summary = summarizeDiagnostic(nextAttempts);
+      const nextLadder = applyDiagnosticResult(stateRef.current.ladder, summary.initialRating);
+      setLadder(nextLadder);
+      saveLadderState(nextLadder);
+      aiClient.preloadHighTierEngine(computeStageAiLevel(nextLadder));
+      setDiagSummary(summary);
+      setDiagBusy(false);
+      setDiagFeedback(null);
+
+      void syncLadderProfile({
+        skillRating: nextLadder.hiddenRating,
+        diagnosticDone: true,
+      })
+        .then((res) => {
+          if (!res) return;
+          setPlayer(res.player);
+          setMyRank(res.myRank);
+        })
+        .catch(() => {
+          // Keep local diagnostic calibration on network failure
+        });
+    },
+    [loadDiagnosticPuzzle],
+  );
+
+  const executeDiagnosticMove = useCallback(
+    (move: Move, options?: { fromWorldPos?: { x: number; y: number; z: number } }) => {
+      const s = stateRef.current;
+      if (s.phase !== 'diagnostic' || s.isAnimating || s.diagBusy || s.diagSummary || !s.diagPuzzle) {
+        return;
+      }
+
+      const puzzle = s.diagPuzzle;
+      const stepIdx = s.diagStepIndex;
+      const isCorrect = isPuzzleStepMoveCorrect(s.board, puzzle, stepIdx, move);
+
+      if (!isCorrect) {
+        diagMistakesRef.current += 1;
+        setSelected(null);
+        setLegalMoves([]);
+        sceneRef.current?.setSelection(null, []);
+        sceneRef.current?.syncBoard(s.board);
+        soundEngine.playSelect();
+        setDiagFeedback({
+          kind: 'err',
+          text:
+            diagMistakesRef.current >= 2
+              ? '这一步未击中要害，可点击右上角「提示」或「跳过此题」'
+              : '这步还不够致命，换一招绝杀试试！',
+        });
+        return;
+      }
+
+      const nextBoard = applyMove(s.board, move);
+      const isFinalStep = stepIdx >= puzzle.steps.length - 1;
+      const causesCheck = isInCheck(nextBoard, 'black');
+      const callout = generateBattleCallout(move, {
+        isCheck: causesCheck,
+        isCheckmate: isFinalStep,
+        turnNumber: stepIdx + 1,
+      });
+
+      setSelected(null);
+      setLegalMoves([]);
+      setIsAnimating(true);
+      setDiagBusy(true);
+      sceneRef.current?.setSelection(null, []);
+
+      const finishRedStep = () => {
+        setBoard(nextBoard);
+        setLastMove({ from: move.from, to: move.to });
+        sceneRef.current?.syncBoard(nextBoard);
+        sceneRef.current?.setLastMove(move.from, move.to);
+        setIsAnimating(false);
+
+        if (isFinalStep) {
+          soundEngine.playCutIn('checkmate');
+          setDiagFeedback({ kind: 'ok', text: `妙手绝杀！已解开「${puzzle.title}」` });
+          const attempt: DiagnosticAttempt = {
+            puzzleId: puzzle.id,
+            puzzleRating: puzzle.rating,
+            solved: true,
+            mistakes: diagMistakesRef.current,
+            usedHint: diagUsedHintRef.current,
+            elapsedMs: Math.max(500, Date.now() - diagStartedAtRef.current),
+          };
+          if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
+          diagTimerRef.current = window.setTimeout(() => {
+            diagTimerRef.current = null;
+            advanceDiagnosticAfterAttempt(attempt);
+          }, 820);
+          return;
+        }
+
+        setDiagFeedback({ kind: 'info', text: '好棋！黑方被迫应招，请继续补杀...' });
+        const reply = resolvePuzzleAutoReply(nextBoard, puzzle, stepIdx);
+        if (!reply) {
+          const attempt: DiagnosticAttempt = {
+            puzzleId: puzzle.id,
+            puzzleRating: puzzle.rating,
+            solved: true,
+            mistakes: diagMistakesRef.current,
+            usedHint: diagUsedHintRef.current,
+            elapsedMs: Math.max(500, Date.now() - diagStartedAtRef.current),
+          };
+          advanceDiagnosticAfterAttempt(attempt);
+          return;
+        }
+
+        if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
+        diagTimerRef.current = window.setTimeout(() => {
+          diagTimerRef.current = null;
+          if (stateRef.current.phase !== 'diagnostic') return;
+          const afterReply = applyMove(nextBoard, reply);
+          const replyCallout = generateBattleCallout(reply, {
+            isCheck: false,
+            isCheckmate: false,
+            turnNumber: stepIdx + 2,
+          });
+          setIsAnimating(true);
+          const finishBlackReply = () => {
+            setBoard(afterReply);
+            setLastMove({ from: reply.from, to: reply.to });
+            setDiagStepIndex(stepIdx + 1);
+            setTurn('red');
+            setIsAnimating(false);
+            setDiagBusy(false);
+            sceneRef.current?.syncBoard(afterReply);
+            sceneRef.current?.setLastMove(reply.from, reply.to);
+          };
+          const onReplyImpact = () => {
+            soundEngine.playMove(replyCallout.intensity, reply.piece.type, reply.captured?.type ?? null);
+          };
+          if (sceneRef.current) {
+            sceneRef.current.playMoveAnimation(reply, replyCallout.intensity, onReplyImpact, finishBlackReply);
+          } else {
+            onReplyImpact();
+            finishBlackReply();
+          }
+        }, 420);
+      };
+
+      const onRedImpact = () => {
+        soundEngine.playMove(callout.intensity, move.piece.type, move.captured?.type ?? null);
+      };
+
+      if (sceneRef.current) {
+        sceneRef.current.playMoveAnimation(
+          move,
+          callout.intensity,
+          onRedImpact,
+          finishRedStep,
+          options?.fromWorldPos,
+        );
+      } else {
+        onRedImpact();
+        finishRedStep();
+      }
+    },
+    [advanceDiagnosticAfterAttempt],
+  );
+
   const handleSquareClick = useCallback(
     (pos: BoardPos) => {
       const s = stateRef.current;
+      if (s.phase === 'diagnostic') {
+        if (s.isAnimating || s.diagBusy || s.diagSummary || s.turn !== 'red') return;
+        if (s.selected) {
+          const chosen = s.legalMoves.find((m) => m.to.row === pos.row && m.to.col === pos.col);
+          if (chosen) {
+            executeDiagnosticMove(chosen);
+            return;
+          }
+        }
+        const clickedPiece = s.board[pos.row]?.[pos.col];
+        if (clickedPiece && clickedPiece.side === 'red') {
+          const moves = getLegalMovesForSquare(s.board, pos.row, pos.col);
+          setSelected(pos);
+          setLegalMoves(moves);
+          sceneRef.current?.setSelection(pos, moves);
+          soundEngine.playSelect();
+        } else {
+          setSelected(null);
+          setLegalMoves([]);
+          sceneRef.current?.setSelection(null, []);
+        }
+        return;
+      }
+
       if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
       if (s.turn !== s.playerSide) return;
 
@@ -641,11 +1050,17 @@ export default function App() {
         sceneRef.current?.setSelection(null, []);
       }
     },
-    [executeMove],
+    [executeDiagnosticMove, executeMove],
   );
 
   const handlePieceDragQuery = useCallback((pos: BoardPos): Move[] | null => {
     const s = stateRef.current;
+    if (s.phase === 'diagnostic') {
+      if (s.isAnimating || s.diagBusy || s.diagSummary || s.turn !== 'red') return null;
+      const piece = s.board[pos.row]?.[pos.col];
+      if (!piece || piece.side !== 'red') return null;
+      return getLegalMovesForSquare(s.board, pos.row, pos.col);
+    }
     if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return null;
     if (s.turn !== s.playerSide) return null;
     const piece = s.board[pos.row]?.[pos.col];
@@ -655,8 +1070,12 @@ export default function App() {
 
   const handlePieceDragStart = useCallback((pos: BoardPos, moves: Move[]) => {
     const s = stateRef.current;
-    if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
-    if (s.turn !== s.playerSide) return;
+    if (s.phase === 'diagnostic') {
+      if (s.isAnimating || s.diagBusy || s.diagSummary || s.turn !== 'red') return;
+    } else {
+      if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
+      if (s.turn !== s.playerSide) return;
+    }
     const alreadySelected =
       s.selected !== null && s.selected.row === pos.row && s.selected.col === pos.col;
     setSelected(pos);
@@ -670,6 +1089,20 @@ export default function App() {
   const handlePieceDragMove = useCallback(
     (move: Move, dropWorldPos: { x: number; y: number; z: number }) => {
       const s = stateRef.current;
+      if (s.phase === 'diagnostic') {
+        if (s.isAnimating || s.diagBusy || s.diagSummary || s.turn !== 'red') return;
+        const piece = s.board[move.from.row]?.[move.from.col];
+        if (!piece || piece.side !== 'red') return;
+        const legal = getLegalMovesForSquare(s.board, move.from.row, move.from.col);
+        const verified = legal.find(
+          (m) => m.to.row === move.to.row && m.to.col === move.to.col,
+        );
+        if (verified) {
+          executeDiagnosticMove(verified, { fromWorldPos: dropWorldPos });
+        }
+        return;
+      }
+
       if (s.phase !== 'playing' || s.isAnimating || s.isAiThinking) return;
       if (s.turn !== s.playerSide) return;
       const piece = s.board[move.from.row]?.[move.from.col];
@@ -682,7 +1115,7 @@ export default function App() {
         executeMove(verified, { fromWorldPos: dropWorldPos });
       }
     },
-    [executeMove],
+    [executeDiagnosticMove, executeMove],
   );
 
   const handleSquareClickRef = useRef(handleSquareClick);
@@ -759,7 +1192,9 @@ export default function App() {
       .search({
         board: current.board,
         side: current.turn,
-        difficulty: current.difficulty,
+        difficulty: skillLevelToDifficulty(current.activeAiLevel),
+        skillLevel: current.activeAiLevel,
+        uciMoves: current.uciMoves,
         historyHashes: current.positionHistory,
         plyCount: Math.max(0, current.turnCount - 1),
       })
@@ -796,10 +1231,16 @@ export default function App() {
       }
       setIsAiThinking(false);
     };
-  }, [phase, turn, playerSide, difficulty, isAnimating, outcome.winner, executeMove]);
+  }, [phase, turn, playerSide, activeAiLevel, isAnimating, outcome.winner, executeMove]);
 
   const startFreshGame = useCallback(
-    (sideOverride?: Side) => {
+    (opts?: {
+      sideOverride?: Side;
+      modeOverride?: GameMode;
+      stageOverride?: number;
+      skillLevelOverride?: number;
+      ladderOverride?: PlayerLadderState;
+    }) => {
       clearPendingTimers();
       aiClient.reset();
       void flushHeartbeat(false);
@@ -809,12 +1250,34 @@ export default function App() {
       matchPlayerCapturesRef.current = 0;
       matchStepScoreRef.current = 0;
       matchFinishedReportedRef.current = false;
+      moveQualitySamplesRef.current = [];
       setLastMatchSummary(null);
-      const targetSide = sideOverride ?? playerSide;
+
+      const targetMode = opts?.modeOverride ?? stateRef.current.gameMode;
+      const currentLadder = opts?.ladderOverride ?? stateRef.current.ladder;
+      const targetStage = opts?.stageOverride ?? currentLadder.currentStage;
+      const targetAiLevel =
+        opts?.skillLevelOverride ??
+        (targetMode === 'campaign'
+          ? computeStageAiLevel(currentLadder, targetStage)
+          : clampSkillLevel(stateRef.current.freeSkillLevel));
+      const targetSide = opts?.sideOverride ?? stateRef.current.playerSide;
       const freshBoard = createInitialBoard();
+
+      setGameMode(targetMode);
+      setActiveCampaignStage(targetStage);
+      setActiveAiLevel(targetAiLevel);
+      setDifficulty(skillLevelToDifficulty(targetAiLevel));
+      aiClient.preloadHighTierEngine(targetAiLevel);
+
+      setDiagPuzzle(null);
+      setDiagSummary(null);
+      setDiagFeedback(null);
+      setDiagBusy(false);
 
       setBoard(freshBoard);
       setPositionHistory([computePositionHash(freshBoard, 'red')]);
+      setUciMoves([]);
       setTurn('red');
       setTurnCount(1);
       setSelected(null);
@@ -850,8 +1313,51 @@ export default function App() {
       }
       setCameraPreset('player');
     },
-    [clearPendingTimers, flushHeartbeat, playerSide],
+    [clearPendingTimers, flushHeartbeat],
   );
+
+  const handleStartDiagnostic = useCallback(() => {
+    clearPendingTimers();
+    const first = selectNextDiagnosticPuzzle([]);
+    if (!first) return;
+
+    setRosterOpen(false);
+    setSettingsOpen(false);
+    setCommunityOpen(false);
+    setCutInEvent(null);
+    setDiagAttempts([]);
+    setDiagSummary(null);
+    setPhase('diagnostic');
+
+    soundEngine.unlockAndStartBgm('battle');
+    soundEngine.playSelect();
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    if (sceneRef.current) {
+      sceneRef.current.setTitleMode(false);
+      sceneRef.current.setPlayerSide('red');
+      sceneRef.current.applyCameraPreset('player', true);
+    }
+    setCameraPreset('player');
+    loadDiagnosticPuzzle(first);
+  }, [clearPendingTimers, loadDiagnosticPuzzle]);
+
+  const handleSkipDiagnosticQuestion = useCallback(() => {
+    const s = stateRef.current;
+    if (s.phase !== 'diagnostic' || !s.diagPuzzle || s.diagBusy || s.diagSummary) return;
+    const attempt: DiagnosticAttempt = {
+      puzzleId: s.diagPuzzle.id,
+      puzzleRating: s.diagPuzzle.rating,
+      solved: false,
+      mistakes: Math.max(1, diagMistakesRef.current),
+      usedHint: diagUsedHintRef.current,
+      elapsedMs: Math.max(500, Date.now() - diagStartedAtRef.current),
+    };
+    advanceDiagnosticAfterAttempt(attempt);
+  }, [advanceDiagnosticAfterAttempt]);
 
   const handleAiMoveNow = useCallback(() => {
     const s = stateRef.current;
@@ -863,7 +1369,9 @@ export default function App() {
       .search({
         board: s.board,
         side: s.turn,
-        difficulty: s.difficulty,
+        difficulty: skillLevelToDifficulty(s.activeAiLevel),
+        skillLevel: s.activeAiLevel,
+        uciMoves: s.uciMoves,
         historyHashes: s.positionHistory,
         plyCount: Math.max(0, s.turnCount - 1),
       })
@@ -889,6 +1397,7 @@ export default function App() {
     setHistory((prev) => prev.slice(0, targetIndex));
     setBoard(snap.board);
     setPositionHistory(snap.positionHistory);
+    setUciMoves(snap.uciMoves);
     setTurn(snap.turn);
     setTurnCount(snap.turnCount);
     setLastMove(snap.lastMove);
@@ -914,9 +1423,20 @@ export default function App() {
     clearPendingTimers();
     setRosterOpen(false);
     setCutInEvent(null);
+    setDiagPuzzle(null);
+    setDiagSummary(null);
+    setDiagFeedback(null);
+    setDiagBusy(false);
+    const fresh = createInitialBoard();
+    setBoard(fresh);
     setPhase('title');
     soundEngine.setBgmMood('title');
-    sceneRef.current?.setTitleMode(true);
+    if (sceneRef.current) {
+      sceneRef.current.syncBoard(fresh);
+      sceneRef.current.setSelection(null, []);
+      sceneRef.current.setLastMove(null, null);
+      sceneRef.current.setTitleMode(true);
+    }
   }, [clearPendingTimers]);
 
   const handleToggleMute = useCallback(() => {
@@ -1069,17 +1589,27 @@ export default function App() {
 
       {phase === 'title' && (
         <TitleScreen
+          gameMode={gameMode}
           playerSide={playerSide}
           difficulty={difficulty}
+          freeSkillLevel={freeSkillLevel}
+          ladder={ladder}
           player={player}
           myRank={myRank}
           hasUnreadChangelog={unreadChangelog}
+          onSelectGameMode={setGameMode}
           onSelectSide={(s) => {
             setPlayerSide(s);
             sceneRef.current?.setPlayerSide(s);
           }}
           onSelectDifficulty={setDifficulty}
+          onSelectFreeSkillLevel={(lvl) => {
+            const clamped = clampSkillLevel(lvl);
+            setFreeSkillLevel(clamped);
+            setDifficulty(skillLevelToDifficulty(clamped));
+          }}
           onStart={() => startFreshGame()}
+          onStartDiagnostic={handleStartDiagnostic}
           onOpenRoster={() => setRosterOpen(true)}
           onOpenCommunity={() => handleOpenCommunity('leaderboard')}
           onOpenChangelog={() => handleOpenCommunity('changelog')}
@@ -1087,8 +1617,39 @@ export default function App() {
         />
       )}
 
+      {phase === 'diagnostic' && (
+        <DiagnosticHud
+          puzzle={diagPuzzle}
+          questionIndex={diagAttempts.length}
+          totalQuestions={DIAGNOSTIC_TOTAL_QUESTIONS}
+          stepIndex={diagStepIndex}
+          showHint={diagShowHint}
+          feedback={diagFeedback}
+          summary={diagSummary}
+          cameraPreset={cameraPreset}
+          monsterOpacity={monsterOpacity}
+          isBusy={diagBusy || isAnimating}
+          onToggleHint={() => {
+            diagUsedHintRef.current = true;
+            setDiagShowHint((prev) => !prev);
+          }}
+          onSkipQuestion={handleSkipDiagnosticQuestion}
+          onExitToTitle={handleReturnTitle}
+          onSkipAllAndPlay={() => startFreshGame({ modeOverride: 'campaign' })}
+          onStartCampaignFromSummary={() =>
+            startFreshGame({ modeOverride: 'campaign', stageOverride: 1, ladderOverride: ladder })
+          }
+          onCameraPreset={handleCameraPreset}
+          onCycleMonsterOpacity={handleCycleMonsterOpacity}
+        />
+      )}
+
       {(phase === 'playing' || phase === 'paused') && (
         <BattleHud
+          gameMode={gameMode}
+          stageLabel={getStageDefinition(activeCampaignStage).name}
+          aiLevel={activeAiLevel}
+          wasmStatus={wasmStatus}
           turn={turn}
           playerSide={playerSide}
           turnCount={turnCount}
@@ -1110,7 +1671,13 @@ export default function App() {
           onCycleMonsterOpacity={handleCycleMonsterOpacity}
           onAiMoveNow={handleAiMoveNow}
           onUndo={handleUndo}
-          onNewGame={() => startFreshGame()}
+          onNewGame={() =>
+            startFreshGame({
+              modeOverride: gameMode,
+              stageOverride: activeCampaignStage,
+              skillLevelOverride: gameMode === 'free' ? freeSkillLevel : undefined,
+            })
+          }
           onOpenRoster={() => setRosterOpen(true)}
           onOpenCommunity={() => handleOpenCommunity('leaderboard')}
           onOpenSettings={handleOpenSettings}
@@ -1136,7 +1703,20 @@ export default function App() {
         myRank={myRank}
         onMonsterOpacityChange={handleMonsterOpacityChange}
         onResume={() => setPhase('playing')}
-        onRestart={() => startFreshGame()}
+        onRestart={() =>
+          startFreshGame({
+            modeOverride: gameMode,
+            stageOverride: activeCampaignStage,
+            skillLevelOverride: gameMode === 'free' ? freeSkillLevel : undefined,
+          })
+        }
+        onNextStage={() =>
+          startFreshGame({
+            modeOverride: 'campaign',
+            stageOverride: ladder.currentStage,
+            ladderOverride: ladder,
+          })
+        }
         onReturnTitle={handleReturnTitle}
         onOpenCommunity={handleOpenCommunity}
       />
@@ -1170,6 +1750,8 @@ export default function App() {
         myRank={myRank}
         gameContext={{
           difficulty,
+          mode: gameMode,
+          aiLevel: activeAiLevel,
           side: playerSide,
           turnCount: phase === 'title' ? 0 : turnCount,
           phase,

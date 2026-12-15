@@ -13,12 +13,20 @@ import type {
 import {
   computeMatchFinishBonus,
   computeStepScore,
+  isValidAiLevel,
   isValidDifficulty,
   isValidPieceType,
   isValidSide,
 } from '../src/game/scoreRules';
-import type { Difficulty, PieceType, Side } from '../src/game/types';
-import { SCHEMA_STATEMENTS } from './schema';
+import { clampHiddenRating, formatTitleBadge } from '../src/game/campaign';
+import { clampSkillLevel, difficultyToSkillLevel } from '../src/game/ai/skillLevels';
+import type { Difficulty, GameMode, PieceType, Side } from '../src/game/types';
+import {
+  MATCH_COLUMN_MIGRATIONS,
+  PLAYER_COLUMN_MIGRATIONS,
+  POST_MIGRATION_INDEX_STATEMENTS,
+  SCHEMA_STATEMENTS,
+} from './schema';
 
 type WorkerEnv = Env;
 
@@ -39,6 +47,11 @@ interface PlayerRow {
   last_difficulty: string;
   region: string;
   device_type: string;
+  skill_rating?: number;
+  peak_skill_level?: number;
+  campaign_stage?: number;
+  diagnostic_done?: number;
+  title_badge?: string;
   created_at: number;
   last_seen_at: number;
 }
@@ -82,6 +95,33 @@ let schemaInitialized = false;
 async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaInitialized) return;
   await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+
+  // Idempotent column backfill for pre-existing production databases
+  const [playerCols, matchCols] = await Promise.all([
+    db.prepare('PRAGMA table_info(players)').all<{ name: string }>(),
+    db.prepare('PRAGMA table_info(match_records)').all<{ name: string }>(),
+  ]);
+  const existingPlayerCols = new Set((playerCols.results ?? []).map((c) => c.name));
+  const existingMatchCols = new Set((matchCols.results ?? []).map((c) => c.name));
+
+  const alters: D1PreparedStatement[] = [];
+  for (const m of PLAYER_COLUMN_MIGRATIONS) {
+    if (!existingPlayerCols.has(m.column)) {
+      alters.push(db.prepare(m.sql));
+    }
+  }
+  for (const m of MATCH_COLUMN_MIGRATIONS) {
+    if (!existingMatchCols.has(m.column)) {
+      alters.push(db.prepare(m.sql));
+    }
+  }
+  for (const idxSql of POST_MIGRATION_INDEX_STATEMENTS) {
+    alters.push(db.prepare(idxSql));
+  }
+  if (alters.length > 0) {
+    await db.batch(alters);
+  }
+
   schemaInitialized = true;
 }
 
@@ -227,6 +267,11 @@ function mapPlayerRow(row: PlayerRow, includeAdminMeta: boolean): PlayerProfile 
     capturesMade: row.captures_made,
     favoriteSide: isValidSide(row.favorite_side) ? row.favorite_side : 'red',
     lastDifficulty: isValidDifficulty(row.last_difficulty) ? row.last_difficulty : 'normal',
+    skillRating: clampHiddenRating(Number(row.skill_rating ?? 6.0)),
+    peakSkillLevel: Math.max(0, Math.min(20, Math.floor(Number(row.peak_skill_level ?? 0) || 0))),
+    campaignStage: Math.max(0, Math.min(25, Math.floor(Number(row.campaign_stage ?? 0) || 0))),
+    diagnosticDone: Number(row.diagnostic_done ?? 0) === 1,
+    titleBadge: typeof row.title_badge === 'string' ? row.title_badge : '',
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
   };
@@ -280,7 +325,28 @@ async function computePlayerRank(
   let aheadSql: string;
   let bindings: (string | number)[];
 
-  if (sort === 'time') {
+  if (sort === 'skill') {
+    const peak = Math.floor(Number(player.peak_skill_level ?? 0) || 0);
+    const stage = Math.floor(Number(player.campaign_stage ?? 0) || 0);
+    aheadSql = `SELECT COUNT(*) AS ahead FROM players WHERE ${filterClause} AND (
+      peak_skill_level > ?
+      OR (peak_skill_level = ? AND campaign_stage > ?)
+      OR (peak_skill_level = ? AND campaign_stage = ? AND total_score > ?)
+      OR (peak_skill_level = ? AND campaign_stage = ? AND total_score = ? AND id < ?)
+    )`;
+    bindings = [
+      peak,
+      peak,
+      stage,
+      peak,
+      stage,
+      player.total_score,
+      peak,
+      stage,
+      player.total_score,
+      player.id,
+    ];
+  } else if (sort === 'time') {
     aheadSql = `SELECT COUNT(*) AS ahead FROM players WHERE ${filterClause} AND (
       play_seconds > ?
       OR (play_seconds = ? AND total_score > ?)
@@ -404,6 +470,11 @@ async function handleSessionInit(request: Request, env: WorkerEnv): Promise<Resp
     last_difficulty: difficulty,
     region,
     device_type: deviceType,
+    skill_rating: 6.0,
+    peak_skill_level: 0,
+    campaign_stage: 0,
+    diagnostic_done: 0,
+    title_badge: '',
     created_at: now,
     last_seen_at: now,
   };
@@ -541,6 +612,36 @@ async function handleRename(request: Request, env: WorkerEnv): Promise<Response>
   return jsonResponse({ player: mapPlayerRow(updated, false), myRank });
 }
 
+async function handleSyncLadder(request: Request, env: WorkerEnv): Promise<Response> {
+  const body = await readJsonBody(request);
+  const player = await authenticatePlayer(env.DB, body.playerId, body.playerToken);
+  if (!player) {
+    return jsonResponse({ error: '无效的游客会话' }, 401);
+  }
+
+  const nextRating = clampHiddenRating(Number(body.skillRating ?? player.skill_rating ?? 6.0));
+  const nextDiagnosticDone =
+    body.diagnosticDone === true || Number(player.diagnostic_done ?? 0) === 1 ? 1 : 0;
+  const now = Date.now();
+
+  await env.DB.prepare(
+    `UPDATE players
+     SET skill_rating = ?, diagnostic_done = ?, last_seen_at = ?
+     WHERE id = ?`,
+  )
+    .bind(nextRating, nextDiagnosticDone, now, player.id)
+    .run();
+
+  const updated: PlayerRow = {
+    ...player,
+    skill_rating: nextRating,
+    diagnostic_done: nextDiagnosticDone,
+    last_seen_at: now,
+  };
+  const myRank = await computePlayerRank(env.DB, updated, 'score', false);
+  return jsonResponse({ player: mapPlayerRow(updated, false), myRank });
+}
+
 async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Response> {
   const body = await readJsonBody(request);
   const player = await authenticatePlayer(env.DB, body.playerId, body.playerToken);
@@ -568,6 +669,14 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
 
   const side: Side = isValidSide(body.side) ? body.side : 'red';
   const difficulty: Difficulty = isValidDifficulty(body.difficulty) ? body.difficulty : 'normal';
+  const mode: GameMode = body.mode === 'campaign' ? 'campaign' : 'free';
+  const aiLevel = isValidAiLevel(body.aiLevel)
+    ? clampSkillLevel(body.aiLevel)
+    : difficultyToSkillLevel(difficulty);
+  const campaignStage =
+    mode === 'campaign'
+      ? Math.max(1, Math.min(25, Math.floor(Number(body.campaignStage ?? 1) || 1)))
+      : 0;
   const result: 'win' | 'loss' = body.result === 'win' ? 'win' : 'loss';
   const reason =
     body.reason === 'checkmate' || body.reason === 'stalemate' || body.reason === 'king_captured'
@@ -609,6 +718,7 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
   const finishBonus = computeMatchFinishBonus({
     result,
     difficulty,
+    aiLevel,
     turns,
     playerMoves,
     remainingLp,
@@ -627,13 +737,36 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
   const nextMoves = player.moves_made + safePendingMoves;
   const nextCaptures = player.captures_made + pendingCapturedTypes.length;
 
+  const prevPeak = Math.floor(Number(player.peak_skill_level ?? 0) || 0);
+  const prevStage = Math.floor(Number(player.campaign_stage ?? 0) || 0);
+  const prevRating = clampHiddenRating(Number(player.skill_rating ?? 6.0));
+  const nextSkillRating =
+    typeof body.skillRating === 'number' && Number.isFinite(body.skillRating)
+      ? clampHiddenRating(body.skillRating)
+      : prevRating;
+  const nextPeakLevel = result === 'win' ? Math.max(prevPeak, aiLevel) : prevPeak;
+  const nextCampaignStage =
+    result === 'win' && mode === 'campaign' ? Math.max(prevStage, campaignStage) : prevStage;
+  let nextTitleBadge = typeof player.title_badge === 'string' ? player.title_badge : '';
+  if (result === 'win' && mode === 'campaign' && campaignStage >= 1) {
+    const candidate = formatTitleBadge(campaignStage, aiLevel);
+    if (
+      candidate &&
+      (campaignStage > prevStage ||
+        (campaignStage === prevStage && aiLevel >= prevPeak) ||
+        !nextTitleBadge)
+    ) {
+      nextTitleBadge = candidate;
+    }
+  }
+
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO match_records (
         id, player_id, side, difficulty, result, reason,
         turns, player_moves, captures, remaining_lp,
-        duration_seconds, score_awarded, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        duration_seconds, score_awarded, mode, ai_level, campaign_stage, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       matchId,
       player.id,
@@ -647,6 +780,9 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
       remainingLp,
       durationSeconds,
       finishBonus,
+      mode,
+      aiLevel,
+      campaignStage,
       now,
     ),
     env.DB.prepare(
@@ -661,6 +797,10 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
            captures_made = ?,
            favorite_side = ?,
            last_difficulty = ?,
+           skill_rating = ?,
+           peak_skill_level = ?,
+           campaign_stage = ?,
+           title_badge = ?,
            last_seen_at = ?
        WHERE id = ?`,
     ).bind(
@@ -674,6 +814,10 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
       nextCaptures,
       side,
       difficulty,
+      nextSkillRating,
+      nextPeakLevel,
+      nextCampaignStage,
+      nextTitleBadge,
       now,
       player.id,
     ),
@@ -691,6 +835,10 @@ async function handleMatchFinish(request: Request, env: WorkerEnv): Promise<Resp
     captures_made: nextCaptures,
     favorite_side: side,
     last_difficulty: difficulty,
+    skill_rating: nextSkillRating,
+    peak_skill_level: nextPeakLevel,
+    campaign_stage: nextCampaignStage,
+    title_badge: nextTitleBadge,
     last_seen_at: now,
   };
   const myRank = await computePlayerRank(env.DB, updated, 'score', false);
@@ -708,7 +856,7 @@ async function handleGetLeaderboard(request: Request, env: WorkerEnv): Promise<R
   const url = new URL(request.url);
   const rawSort = url.searchParams.get('sort');
   const sort: LeaderboardSort =
-    rawSort === 'time' || rawSort === 'recent' ? rawSort : 'score';
+    rawSort === 'skill' || rawSort === 'time' || rawSort === 'recent' ? rawSort : 'score';
   const rawLimit = Number(url.searchParams.get('limit') ?? '50');
   const limit = Number.isFinite(rawLimit) ? Math.max(5, Math.min(100, Math.floor(rawLimit))) : 50;
 
@@ -717,11 +865,13 @@ async function handleGetLeaderboard(request: Request, env: WorkerEnv): Promise<R
   const filterClause = includeAll ? '1 = 1' : ACTIVE_PLAYER_WHERE;
 
   const orderBy =
-    sort === 'time'
-      ? 'play_seconds DESC, total_score DESC, last_seen_at DESC, id ASC'
-      : sort === 'recent'
-        ? 'last_seen_at DESC, total_score DESC, id ASC'
-        : 'total_score DESC, play_seconds DESC, last_seen_at DESC, id ASC';
+    sort === 'skill'
+      ? 'peak_skill_level DESC, campaign_stage DESC, total_score DESC, id ASC'
+      : sort === 'time'
+        ? 'play_seconds DESC, total_score DESC, last_seen_at DESC, id ASC'
+        : sort === 'recent'
+          ? 'last_seen_at DESC, total_score DESC, id ASC'
+          : 'total_score DESC, play_seconds DESC, last_seen_at DESC, id ASC';
 
   const currentPlayerId = request.headers.get('x-player-id')?.trim() ?? '';
 
@@ -949,6 +1099,8 @@ async function handleCreateFeedback(request: Request, env: WorkerEnv): Promise<R
     device: detectDeviceType(request),
     viewport: sanitizeText(rawCtx.viewport, 24, false) || undefined,
     difficulty: isValidDifficulty(rawCtx.difficulty) ? rawCtx.difficulty : undefined,
+    mode: rawCtx.mode === 'campaign' || rawCtx.mode === 'free' ? rawCtx.mode : undefined,
+    aiLevel: isValidAiLevel(rawCtx.aiLevel) ? clampSkillLevel(rawCtx.aiLevel) : undefined,
     side: isValidSide(rawCtx.side) ? rawCtx.side : undefined,
     turnCount:
       typeof rawCtx.turnCount === 'number' && Number.isFinite(rawCtx.turnCount)
@@ -956,6 +1108,7 @@ async function handleCreateFeedback(request: Request, env: WorkerEnv): Promise<R
         : undefined,
     phase:
       rawCtx.phase === 'title' ||
+      rawCtx.phase === 'diagnostic' ||
       rawCtx.phase === 'playing' ||
       rawCtx.phase === 'paused' ||
       rawCtx.phase === 'gameover'
@@ -1081,6 +1234,9 @@ export default {
       }
       if (pathname === '/api/profile/rename' && method === 'POST') {
         return await handleRename(request, env);
+      }
+      if (pathname === '/api/profile/ladder' && method === 'POST') {
+        return await handleSyncLadder(request, env);
       }
       if (pathname === '/api/match/finish' && method === 'POST') {
         return await handleMatchFinish(request, env);
